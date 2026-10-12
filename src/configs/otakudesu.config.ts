@@ -1,5 +1,5 @@
 const otakudesuConfig: IAnimeConfig = {
-  baseUrl: "https://otakudesu.blog",
+  baseUrl: "https://otakudesuku.net/",
 };
 
 export default otakudesuConfig;
