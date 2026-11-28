@@ -7,6 +7,7 @@ import samehadakuRouter from "./routes/samehadaku.routes.js";
 import animekiidRouter from "./routes/animekiid.routes.js";
 import kuramanimeRouter from "./routes/kuramanime.routes.js";
 import catalogRouter from "./routes/catalog.routes.js";
+import zonaRouter from "./routes/zona.routes.js";
 import setPayload from "./helpers/setPayload.js";
 import { probeSources } from "./helpers/sourceStatus.js";
 import cors from "cors";
@@ -58,6 +59,13 @@ app.get("/", (req, res) => {
             pathParams: [],
             queryParams: [],
         },
+        {
+            method: "GET",
+            path: "/zona",
+            description: "Proxy Zona Cinema (play/movie/search) — bypass blok CF ke IP Vercel",
+            pathParams: [],
+            queryParams: [],
+        },
     ];
     res.json(setPayload(res, {
         data: { routes },
@@ -77,6 +85,7 @@ app.use("/kuramanime", kuramanimeRouter);
 app.use("/samehadaku", samehadakuRouter);
 app.use("/animekiid", animekiidRouter);
 app.use("/katalog", catalogRouter);
+app.use("/zona", zonaRouter);
 app.use(errorHandler);
 app.listen(PORT, () => {
     console.log(`server is running on http://localhost:${PORT}`);
