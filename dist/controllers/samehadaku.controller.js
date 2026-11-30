@@ -4,6 +4,40 @@ import setPayload from "../helpers/setPayload.js";
 import getHTML, { userAgent } from "../helpers/getHTML.js";
 const { baseUrl, apiBaseUrl } = samehadakuConfig;
 const SAMEHADAKU_V2_URL = "https://v2.samehadaku.how";
+/* Fallback mirror v2 (riset Hermes 1 Des 2026):
+   samehadaku.li TIDAK menyimpan halaman series untuk banyak judul
+   (mis. boruto-naruto-next-generations 404 di .li) dan beberapa episode
+   hanya ada di mirror v2 — sedangkan v2.samehadaku.how punya semuanya.
+   Detail anime & episode di .li yang kosong/404 dicoba ulang di v2. */
+async function getHTMLV2(pathname, ref) {
+    return getHTML(SAMEHADAKU_V2_URL, pathname, ref);
+}
+function unescapeEmbedAttr(value = "") {
+    return value
+        .replace(/&quot;/g, '"')
+        .replace(/&#039;|&apos;/g, "'")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&amp;/g, "&");
+}
+/* Server v2: tombolnya memakai atribut data-embed berisi markup iframe
+   ter-escape + label di <span> dalam elemen yang sama. */
+function parseV2Servers(root) {
+    const seen = new Set();
+    return root.querySelectorAll("[data-embed]")
+        .map((el) => {
+        const label = textOf(el.querySelector("span")) || "Server";
+        const embedHtml = unescapeEmbedAttr(el.getAttribute("data-embed") || "");
+        const src = embedHtml.match(/src="([^"]+)"/)?.[1] || "";
+        return { label, url: src.trim() };
+    })
+        .filter((server) => server.url && !seen.has(server.url) && seen.add(server.url));
+}
+function parseV2DefaultEmbed(root) {
+    const iframe = root.querySelector("#pembed iframe, .player-embed iframe");
+    const url = iframe?.getAttribute("src") || "";
+    return url && url !== "about:blank" ? url : "";
+}
 /* Samehadaku di wajik (riset 2026-10-08):
    Parser Samehadaku yang terbukti jalan ada di bellonime-api-backup
    (fetch ala browser + parser Cheerio lengkap), sedangkan parser
@@ -333,10 +367,27 @@ async function getNativeAnimeDetails(animeId) {
     const slug = slugify(animeId);
     const [wpItems, html] = await Promise.all([
         fetchWpJson(`/wp-json/wp/v2/anime?slug=${encodeURIComponent(slug)}`).catch(() => []),
-        getHTML(baseUrl, `/anime/${slug}/`),
+        getHTML(baseUrl, `/anime/${slug}/`).catch(() => ""),
     ]);
     const wpItem = Array.isArray(wpItems) ? wpItems[0] : undefined;
-    const root = parse(html);
+    /* Fallback mirror v2: .li sering tidak menyimpan halaman series
+       (boruto-naruto-next-generations 404) — v2 punya datanya. */
+    let activeRoot = parse(html);
+    let mirror = "samehadaku.li";
+    if (!html || !activeRoot.querySelectorAll(".spe span, .epl-num, a[href*='episode']").length) {
+        try {
+            const v2Html = await getHTMLV2(`/anime/${slug}/`);
+            const v2Root = parse(v2Html);
+            if (v2Root.querySelectorAll("a[href]").length) {
+                activeRoot = v2Root;
+                mirror = "v2.samehadaku.how";
+            }
+        }
+        catch {
+            /* tetap pakai halaman .li (mungkin kosong) */
+        }
+    }
+    const root = activeRoot;
     const posters = wpItem ? await posterMap([wpItem]) : new Map();
     const poster = (wpItem && posters.get(Number(wpItem.featured_media))) || realImageUrl(root.querySelector(".thumb img") || root.querySelector(".postbody img"));
     const info = parseSpe(root);
@@ -369,6 +420,32 @@ async function getNativeAnimeDetails(animeId) {
     })
         .filter((ep) => ep.episodeId)
         .sort((a, b) => Number(a.title || 0) - Number(b.title || 0));
+    /* Fallback daftar episode di mirror v2: tema v2 tidak memakai .epl-num,
+       episode-nya berupa tautan `<a href=".../<slug>-episode-<n>.../">N</a>`. */
+    if (!episodeList.length) {
+        const epPattern = /^(https?:\/\/[^/]+)?\/([a-z0-9-]+-episode-[\d.]+[^/]*)\/?$/i;
+        const seenEps = new Set();
+        root.querySelectorAll("a").forEach((a) => {
+            const href = a.getAttribute("href") || "";
+            const match = href.match(epPattern);
+            if (!match)
+                return;
+            const episodeId = match[2];
+            if (seenEps.has(episodeId))
+                return;
+            const numText = textOf(a).match(/\d+(\.\d+)?/)?.[0] || episodeId.match(/-episode-([\d.]+)/i)?.[1] || "";
+            const num = Number.parseFloat(numText);
+            seenEps.add(episodeId);
+            episodeList.push({
+                title: Number.isFinite(num) ? num : null,
+                episodeId,
+                href: `/samehadaku/episode/${episodeId}`,
+                samehadakuUrl: new URL(`/${episodeId}/`, mirror === "v2.samehadaku.how" ? SAMEHADAKU_V2_URL : baseUrl).toString(),
+                releasedOn: "",
+            });
+        });
+        episodeList.sort((a, b) => Number(a.title || 0) - Number(b.title || 0));
+    }
     // Halaman detail sumber kadang telat memperbarui daftar episodenya,
     // padahal halaman episode terbaru sudah terbit. Lengkapi dengan menebak
     // nomor berikutnya dari pola slug episode terakhir (maks 3 nomor),
@@ -724,8 +801,22 @@ const samehadakuController = {
                 return;
             }
             const pathname = `/${episodeId}/`;
-            const html = await getHTML(baseUrl, pathname);
-            const root = parse(html);
+            let html = "";
+            let activeBase = baseUrl;
+            try {
+                html = await getHTML(baseUrl, pathname);
+            }
+            catch {
+                html = "";
+            }
+            /* Fallback mirror v2: episode banyak judul tidak ada di .li (boruto
+               dst) dan hanya ada di v2. Kalau .li gagal, coba v2 langsung. */
+            if (!html) {
+                html = await getHTMLV2(pathname);
+                activeBase = SAMEHADAKU_V2_URL;
+            }
+            let root = parse(html);
+            let mirrorNote = activeBase === SAMEHADAKU_V2_URL ? "mirror v2.samehadaku.how" : "native samehadaku.li";
             const title = textOf(root.querySelector("h1.entry-title") || root.querySelector(".title h1") || root.querySelector("title"));
             const nav = {
                 all: root.querySelector('.naveps .nvsc a')?.getAttribute("href") || "",
@@ -748,6 +839,52 @@ const samehadakuController = {
                 url: a.getAttribute("href") || "",
             }))
                 .filter((s) => s.url);
+            /* Fallback server mirror v2: tema v2 memuat server sebagai tombol
+               [data-embed] (markup iframe ter-escape) tanpa tautan biasa.
+               Dipakai juga untuk MEMPERKAYA episode .li yang cuma punya embed
+               default tanpa daftar server (v2 biasanya punya server lebih banyak). */
+            const v2Servers = parseV2Servers(root);
+            if (!v2Servers.length && (!serverList.length || embedList.length <= 1)) {
+                /* v2 memakai slug alias: banyak episode .li berakhiran
+                   "-subtitle-indonesia", di v2 akhiran itu dibuang. */
+                const v2Paths = [pathname];
+                const alias = pathname.replace(/-subtitle-indonesia(?=\/|$)/i, "");
+                if (alias !== pathname)
+                    v2Paths.push(alias);
+                for (const v2Path of v2Paths) {
+                    try {
+                        const v2Html = await getHTMLV2(v2Path);
+                        const v2Root = parse(v2Html);
+                        const v2Extra = parseV2Servers(v2Root);
+                        for (const server of v2Extra) {
+                            if (!serverList.some((s) => s.url === server.url))
+                                serverList.push(server);
+                            if (!embedList.includes(server.url))
+                                embedList.push(server.url);
+                        }
+                        if (v2Extra.length) {
+                            mirrorNote = "samehadaku.li + server mirror v2.samehadaku.how";
+                            break;
+                        }
+                    }
+                    catch {
+                        /* coba path alias berikutnya */
+                    }
+                }
+            }
+            if (v2Servers.length) {
+                serverList.push(...v2Servers);
+                for (const server of v2Servers) {
+                    if (!embedList.includes(server.url))
+                        embedList.push(server.url);
+                }
+                if (!iframeEl) {
+                    const withIframe = v2Servers.find((s) => s.url.includes("blogger.com") || s.url.includes("video.g"));
+                    const fallbackEmbed = parseV2DefaultEmbed(root) || withIframe?.url || v2Servers[0].url;
+                    if (fallbackEmbed)
+                        embedList.unshift(fallbackEmbed);
+                }
+            }
             const speReleased = parseSpe(root)["released on"] || "";
             const episodeDate = (root.querySelector(".headlist")?.text || "").match(/Eps\s+\d+\s*-\s*([A-Za-z]+\s+\d{1,2},\s+\d{4})/)?.[1] || "";
             const releasedOn = textOf(root.querySelector(".epxdate, .released, .lftinfo span em")) || episodeDate || speReleased;
@@ -756,14 +893,14 @@ const samehadakuController = {
                     episodeId,
                     title,
                     href: `/samehadaku/episode/${episodeId}`,
-                    samehadakuUrl: new URL(pathname, baseUrl).toString(),
+                    samehadakuUrl: new URL(pathname, activeBase).toString(),
                     releasedOn,
                     embedList,
                     defaultEmbed: iframeEl,
                     serverList,
                     navigation: nav,
                     note: embedList.length || serverList.length
-                        ? "Sumber native samehadaku.li"
+                        ? `Sumber ${mirrorNote}`
                         : "Server eksternal tidak tersedia di HTML statis (dimuat via ajax tema)",
                 },
             }));
