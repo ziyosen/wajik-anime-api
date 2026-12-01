@@ -297,19 +297,27 @@ async function searchSamehadakuRest(q: string, page: number) {
     per_page: String(SEARCH_PER_PAGE),
     _fields: "slug,link,title,featured_media,class_list",
   });
-  const rawItems = await fetchWpJson(`/wp-json/wp/v2/anime?${params.toString()}`);
-  let items: IWpAnimeItem[] = Array.isArray(rawItems) ? rawItems : [];
+  // PATCH DEPLOY 26 Nov 2026: WP REST /wp/v2/anime di samehadaku.li mati
+  // (rest_no_route 404) -> fetchWpJson melempar; tangkap supaya fallback
+  // HTML v2 di bawah tetap jalan, bukan 404.
+  let items: IWpAnimeItem[] = [];
+  try {
+    const rawItems = await fetchWpJson(`/wp-json/wp/v2/anime?${params.toString()}`);
+    items = Array.isArray(rawItems) ? rawItems : [];
 
-  /* WP REST kadang melewatkan judul yang slug-nya persis sama dengan
-     kata kunci tanpa spasi (mis. "onepiece"). Coba slug langsung. */
-  if (!items.length) {
-    const slug = slugify(q);
-    if (slug) {
-      const bySlug = await fetchWpJson(
-        `/wp-json/wp/v2/anime?slug=${encodeURIComponent(slug)}&_fields=slug,link,title,featured_media,class_list`
-      );
-      if (Array.isArray(bySlug)) items = bySlug;
+    /* WP REST kadang melewatkan judul yang slug-nya persis sama dengan
+       kata kunci tanpa spasi (mis. "onepiece"). Coba slug langsung. */
+    if (!items.length) {
+      const slug = slugify(q);
+      if (slug) {
+        const bySlug = await fetchWpJson(
+          `/wp-json/wp/v2/anime?slug=${encodeURIComponent(slug)}&_fields=slug,link,title,featured_media,class_list`
+        );
+        if (Array.isArray(bySlug)) items = bySlug;
+      }
     }
+  } catch {
+    items = [];
   }
 
   const posters = await posterMap(items);
