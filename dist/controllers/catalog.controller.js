@@ -133,10 +133,40 @@ async function fetchLiLatest(page) {
         order: "desc",
         _fields: "slug,link,title,featured_media,class_list",
     });
-    const items = await fetchWpJson(`/wp-json/wp/v2/anime?${params.toString()}`);
-    const list = Array.isArray(items) ? items : [];
-    const posters = await posterMap(list);
-    return list.map((item) => wpItemToCard(item, posters));
+    try {
+        const items = await fetchWpJson(`/wp-json/wp/v2/anime?${params.toString()}`);
+        const list = Array.isArray(items) ? items : [];
+        const posters = await posterMap(list);
+        return list.map((item) => wpItemToCard(item, posters));
+    }
+    catch {
+        // PATCH DEPLOY 26 Nov 2026 (2): WP REST /wp/v2/anime di samehadaku.li mati
+        // (rest_no_route 404) -> fallback scrape homepage .li (daftar update terbaru, kartu .bsx).
+        const html = await getHTML(baseUrl, page > 1 ? `/page/${page}/` : '/');
+        const root = parse(html);
+        return root
+            .querySelectorAll('.bsx')
+            .map((card) => {
+            const anchor = card.querySelector('a');
+            const sourceUrl = anchor?.getAttribute('href') || '';
+            // PATCH DEPLOY 26 Nov 2026 (3): kartu homepage .li menaut ke halaman
+            // EPISODE ("...-episode-8-subtitle-indonesia") -> normalisasi ke slug
+            // + judul anime supaya kartu /terbaru menaut ke detail anime.
+            const episodeSlug = slugFromAnimeUrl(sourceUrl);
+            const animeId = episodeSlug.replace(/-episode-\d+.*$/i, '');
+            const rawTitle = textOf(card.querySelector('.tt h2') || card.querySelector('.tt')) || titleFromSlug(animeId);
+            return {
+                title: rawTitle.replace(/\s*episode\s+\d+.*$/i, '') || rawTitle,
+                poster: realImageUrl(card.querySelector('img')),
+                type: textOf(card.querySelector('.typez')),
+                status: textOf(card.querySelector('.epx')) || textOf(card.querySelector('.status')),
+                animeId,
+                samehadakuUrl: sourceUrl,
+                genreList: [],
+            };
+        })
+            .filter((card) => card.animeId);
+    }
 }
 async function fetchLiSearch(q, page) {
     const params = new URLSearchParams({
@@ -145,7 +175,15 @@ async function fetchLiSearch(q, page) {
         per_page: String(PER_PAGE),
         _fields: "slug,link,title,featured_media,class_list",
     });
-    const items = await fetchWpJson(`/wp-json/wp/v2/anime?${params.toString()}`);
+    let items;
+    try {
+        items = await fetchWpJson(`/wp-json/wp/v2/anime?${params.toString()}`);
+    }
+    catch {
+        // PATCH DEPLOY 26 Nov 2026: WP REST /wp/v2/anime di samehadaku.li mati
+        // (rest_no_route 404) -> sisi .li kosong, biarkan kartu engine v2 mengisi gabungan.
+        return [];
+    }
     const list = Array.isArray(items) ? items : [];
     const posters = await posterMap(list);
     return list.map((item) => wpItemToCard(item, posters));

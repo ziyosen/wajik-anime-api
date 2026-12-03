@@ -22,8 +22,12 @@ samehadakuRouter.get("/schedule", serverCache(10), samehadakuController.schedule
 samehadakuRouter.get("/batch", serverCache(10), samehadakuController.batchesNative);
 samehadakuRouter.get("/batch/:batchId", serverCache(10), samehadakuController.batchDetailsNative);
 samehadakuRouter.get("/episode/:episodeId", serverCache(10), samehadakuController.episodeNative);
+/* Server native v2 (patch parser v2, 3 Des 2026): /server/:serverId
+   di-resolve dari tombol [data-embed] v2; bila v2 gagal, handler
+   jatuh ke proxy engine (fallback aman). Daftar di atas proxy. */
+samehadakuRouter.get("/server/:serverId", serverCache(10), samehadakuController.serverNative);
 /* Sisa sub-route yang masih memakai engine (home, anime list, recent,
-   schedule, batch, episode/:id, server/:id, ...). */
+   schedule, batch, episode/:id, ...). */
 samehadakuRouter.use(serverCache(5), samehadakuController.proxy);
 
 export default samehadakuRouter;

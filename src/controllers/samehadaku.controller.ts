@@ -46,6 +46,66 @@ function parseV2DefaultEmbed(root: HTMLElement): string {
   return url && url !== "about:blank" ? url : "";
 }
 
+/* Dekode serverId engine (riset 3 Des 2026):
+   serverId = enrawr(`${post}-${nume}-${type}`) — Caesar shift +5 pada
+   [A-Za-z0-9] (karakter lain lolos apa adanya), replikasi persis dari
+   enrawr/derawr di bellonime-api (src/scrapers/AnimeScraper.ts). */
+function derawrServerId(serverId: string): { post: string; nume: string; type: string } | null {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const shift = 5;
+  let decoded = "";
+  for (const char of serverId) {
+    const index = chars.indexOf(char);
+    decoded += index !== -1 ? chars[(index - shift + chars.length) % chars.length]! : char;
+  }
+  const [post = "", nume = "", type = ""] = decoded.split("-");
+  if (!/^\d+$/.test(post) || !nume || !type) return null;
+  return { post, nume, type };
+}
+
+/* Cari URL embed satu server di halaman episode v2 dari triple
+   (post, nume, type): tombol .east_player_option membawa ketiga atribut
+   itu PLUS data-embed berisi iframe final — tanpa admin-ajax.php.
+   Cocok persis dulu (post+nume+type), lalu longgar ke post+nume. */
+function findV2ServerEmbed(
+  root: HTMLElement,
+  triple: { post: string; nume: string; type: string },
+): { label: string; url: string } | null {
+  const buttons = root.querySelectorAll("[data-embed]") as unknown as HTMLElement[];
+  const pick = (strict: boolean) => {
+    for (const el of buttons) {
+      const post = el.getAttribute("data-post") || "";
+      const nume = el.getAttribute("data-nume") || "";
+      const type = el.getAttribute("data-type") || "";
+      if (post !== triple.post || nume !== triple.nume) continue;
+      if (strict && type !== triple.type) continue;
+      const embedHtml = unescapeEmbedAttr(el.getAttribute("data-embed") || "");
+      const src = embedHtml.match(/src="([^"]+)"/)?.[1] || "";
+      if (!src.trim()) continue;
+      return { label: textOf(el.querySelector("span")) || "Server", url: src.trim() };
+    }
+    return null;
+  };
+  return pick(true) || pick(false);
+}
+
+/* Ambil URL embed server lewat mirror v2 (tanpa admin-ajax):
+   halaman episode dicari lewat shortlink WordPress `/?p=<post>` — WP
+   me-redirect ke permalink episode (terverifikasi live 3 Des 2026:
+   ?p=55722 -> .../kikansha-no-mahou-wa-tokubetsu-desu-season-2-episode-9/).
+   Kembalikan null bila halaman/server tidak ketemu supaya pemanggil
+   bisa jatuh ke jalur lama (proxy engine). */
+async function getNativeServerUrl(
+  serverId: string,
+): Promise<{ label: string; url: string } | null> {
+  if (/^https?:\/\//.test(serverId)) return { label: "Server", url: serverId };
+  const triple = derawrServerId(serverId);
+  if (!triple) return null;
+  const html = await getHTMLV2(`/?p=${triple.post}`);
+  const root = parse(html) as unknown as HTMLElement;
+  return findV2ServerEmbed(root, triple);
+}
+
 /* Samehadaku di wajik (riset 2026-10-08):
    Parser Samehadaku yang terbukti jalan ada di bellonime-api-backup
    (fetch ala browser + parser Cheerio lengkap), sedangkan parser
@@ -769,6 +829,7 @@ const samehadakuController = {
       { method: "GET", path: "/samehadaku/batch", description: "Daftar batch (native v2.samehadaku.how)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/batch/{batchId}", description: "Detail batch + link unduhan (native v2.samehadaku.how)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/episode/{episodeId}", description: "Detail episode (native samehadaku.li)", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/samehadaku/server/{serverId}", description: "URL embed satu server (native v2.samehadaku.how, fallback engine bellonime)", pathParams: [], queryParams: [] },
     ];
 
     res.json(
@@ -1006,6 +1067,53 @@ const samehadakuController = {
           },
         })
       );
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /* URL embed satu server, native v2 (patch parser v2, 3 Des 2026):
+     Jalur lama (/server/:serverId -> proxy -> engine -> POST
+     admin-ajax.php action=player_ajax di samehadaku.li) mati 403
+     per-endpoint oleh Cloudflare walau cookie cf_clearance baru — jadi
+     server diambil dari tombol [data-embed] mirror v2.samehadaku.how
+     (pola yang sama dengan episodeNative/parseV2Servers): serverId
+     engine di-decode ke triple post-nume-type, halaman episode dibuka
+     lewat shortlink WP `/?p=<post>`, lalu dicari tombol yang cocok.
+     Bila v2 gagal (fetch error / tombol tidak ketemu / serverId bukan
+     triple valid), jatuh ke proxy engine seperti semula — perilaku lama
+     dipertahankan sebagai fallback, bukan dihapus. */
+  async serverNative(req: Request, res: Response, next: NextFunction) {
+    try {
+      const serverId = String(req.params.serverId || "").trim();
+      if (!serverId) {
+        res.status(400).json(setPayload(res, { message: "serverId wajib diisi" }));
+        return;
+      }
+
+      let found: { label: string; url: string } | null = null;
+      try {
+        found = await getNativeServerUrl(serverId);
+      } catch {
+        found = null;
+      }
+
+      if (found) {
+        res.json(
+          setPayload(res, {
+            data: {
+              url: found.url,
+              label: found.label,
+              serverId,
+              source: "v2.samehadaku.how",
+            },
+          })
+        );
+        return;
+      }
+
+      /* Fallback aman: teruskan ke engine persis seperti sebelum patch. */
+      await samehadakuController.proxy(req, res, next);
     } catch (err) {
       next(err);
     }
