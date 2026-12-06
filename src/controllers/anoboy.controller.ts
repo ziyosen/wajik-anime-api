@@ -60,7 +60,9 @@ const anoboyController = {
 
   async getAnimeDetails(req: Request, res: Response, next: NextFunction) {
     try {
-      const details = await anoboyScraper.getAnimeDetails(req.params.animeId ?? "");
+      const animeId = req.params.animeId;
+      if (!animeId) throw new Error("animeId wajib ada");
+      const details = await anoboyScraper.getAnimeDetails(animeId);
       res.json(setPayload(res, { data: { details } }));
     } catch (error) {
       next(error);
@@ -70,7 +72,9 @@ const anoboyController = {
   async getAnimeEpisodePage(req: Request, res: Response, next: NextFunction) {
     try {
       const page = Math.max(1, Number(req.query.page ?? 1) || 1);
-      const episodes = await anoboyScraper.getAnimeEpisodePage(req.params.animeId ?? "", page);
+      const animeId = req.params.animeId;
+      if (!animeId) throw new Error("animeId wajib ada");
+      const episodes = await anoboyScraper.getAnimeEpisodePage(animeId, page);
       res.json(setPayload(res, { data: { page, episodes } }));
     } catch (error) {
       next(error);
@@ -81,7 +85,9 @@ const anoboyController = {
     try {
       const episode = Number(req.params.episodeNumber);
       if (!episode) throw new Error("episodeNumber harus angka");
-      const details = await anoboyScraper.getEpisodeDetails(req.params.slug ?? "", episode);
+      const slug = req.params.slug;
+      if (!slug) throw new Error("slug wajib ada");
+      const details = await anoboyScraper.getEpisodeDetails(slug, episode);
       res.json(setPayload(res, { data: { details } }));
     } catch (error) {
       next(error);

@@ -56,7 +56,12 @@ export async function resolveBlogger(tokenUrl: string): Promise<IBloggerResoluti
   const list = [...formats.values()].sort((a, b) => a.itag - b.itag);
   const res: IBloggerResolution = { ...empty, formats: list };
   if (!list.length) return res;
-  const best = list[list.length - 1]!;
+  // Prioritaskan mime video/mp4 (mis. itag 22 720p) daripada itag numerik
+  // tertinggi yang bisa saja WebM (itag 43 360p).
+  const mp4 = list.filter(
+    (f) => f.mime && /video%2Fmp4|video\/mp4/i.test(decodeURIComponent(f.mime)),
+  );
+  const best = (mp4.length ? mp4 : list)[(mp4.length ? mp4 : list).length - 1]!;
   res.bestItag = best.itag;
   try {
     const r2 = await fetch(best.url, {

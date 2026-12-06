@@ -30,11 +30,16 @@ export const anoboyParser = {
         const out = [];
         const re = /<a class="abch-card abch-series" href="https:\/\/anoboy\.be\/anime\/([a-z0-9-]+)\/"[^>]*>.*?<img[^>]*src="([^"]+)"[^>]*>.*?<h3>([^<]+)<\/h3>/gs;
         for (const m of html.matchAll(re)) {
+            const cSlug = m[1];
+            const cPoster = m[2];
+            const cTitle = m[3];
+            if (!cSlug || !cTitle)
+                continue;
             out.push({
-                slug: m[1] ?? "",
-                poster: m[2] ?? null,
-                title: decodeEntities(cleanText(m[3] ?? "")),
-                url: `https://anoboy.be/anime/${m[1] ?? ""}/`,
+                slug: cSlug,
+                poster: cPoster || null,
+                title: decodeEntities(cleanText(cTitle)),
+                url: `https://anoboy.be/anime/${cSlug}/`,
             });
         }
         return out;
@@ -49,12 +54,15 @@ export const anoboyParser = {
         for (const m of seg.matchAll(re)) {
             if (m[2] !== slug)
                 continue;
-            const url0 = m[1] ?? "";
             const num = Number(m[3]);
             if (seen.has(num))
                 continue;
             seen.add(num);
-            eps.push({ episode: num, url: url0, label: cleanText(m[4] ?? "") });
+            const eUrl = m[1];
+            const eLabel = m[4];
+            if (!eUrl)
+                continue;
+            eps.push({ episode: num, url: eUrl, label: eLabel ? cleanText(eLabel) : "" });
         }
         eps.sort((a, b) => a.episode - b.episode);
         return eps;
@@ -69,9 +77,11 @@ export const anoboyParser = {
         const status = cleanText(html).match(/Status\s+(Ongoing|Completed)/)?.[1] ?? null;
         const poster = html.match(/<meta property="og:image" content="([^"]+)"/)?.[1] ?? null;
         const synopsisRaw = html.match(/<div class="[^"]*sinopsis[^"]*"[^>]*>([\s\S]{0,3000}?)<\/div>/i)?.[1];
-        const genres = [...html.matchAll(/href="https:\/\/anoboy\.be\/genre\/([a-z0-9-]+)\/"/g)].map((m) => m[1] ?? "");
+        const genres = [...html.matchAll(/href="https:\/\/anoboy\.be\/genre\/([a-z0-9-]+)\/"/g)]
+            .map((m) => m[1])
+            .filter((g) => !!g);
         const episodes = this.parseEpisodeList(html, slug);
-        const latest = episodes.length ? episodes[episodes.length - 1]?.episode ?? 0 : 0;
+        const latest = episodes.length ? episodes[episodes.length - 1].episode : 0;
         return {
             title: decodeEntities(cleanText(title)),
             slug,
@@ -88,15 +98,21 @@ export const anoboyParser = {
     parseEpisodePage(html, slug, episode, url) {
         const iframes = [];
         for (const m of html.matchAll(/<iframe[^>]*(?:src|data-litespeed-src)="([^"]+)"/g)) {
-            const src0 = m[1] ?? "";
-            if (!iframes.includes(src0))
-                iframes.push(src0);
+            const fSrc = m[1];
+            if (!fSrc)
+                continue;
+            if (!iframes.includes(fSrc))
+                iframes.push(fSrc);
         }
         const servers = [];
         for (const sel of html.matchAll(/<select[^>]*class="mirror"[^>]*>(.*?)<\/select>/gs)) {
-            for (const o of sel[1] ?? "".matchAll(/<option value="([^"]+)"[^>]*>\s*([^<]+?)\s*<\/option>/g)) {
-                const val = o[1] ?? "";
-                if (!val)
+            const selHtml = sel[1];
+            if (!selHtml)
+                continue;
+            for (const o of selHtml.matchAll(/<option value="([^"]+)"[^>]*>\s*([^<]+?)\s*<\/option>/g)) {
+                const val = o[1];
+                const lab = o[2];
+                if (!val || !lab)
                     continue;
                 let decoded = "";
                 try {
@@ -106,7 +122,7 @@ export const anoboyParser = {
                     decoded = "";
                 }
                 const src = decoded.match(/(?:src|data-litespeed-src)="([^"]+)"/)?.[1] ?? null;
-                servers.push({ label: (o[2] ?? "").trim(), iframeSrc: src });
+                servers.push({ label: lab.trim(), iframeSrc: src });
                 if (src && !iframes.includes(src))
                     iframes.push(src);
             }
@@ -119,7 +135,11 @@ export const anoboyParser = {
         const downloads = [];
         for (const m of html.matchAll(/href="(https?:\/\/[^"]+)"[^>]*>([^<]{0,60})<\/a>/g)) {
             if (/download|480p|720p|1080p|googlevideo|drive|mega|uptobox/i.test(m[0])) {
-                downloads.push({ url: m[1] ?? "", label: (m[2] ?? "").trim() });
+                const dUrl = m[1];
+                const dLab = m[2];
+                if (!dUrl || !dLab)
+                    continue;
+                downloads.push({ url: dUrl, label: dLab.trim() });
             }
         }
         return { slug, episode, url, servers, downloads: downloads.slice(0, 12) };

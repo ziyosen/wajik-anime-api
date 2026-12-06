@@ -77,6 +77,13 @@ app.get("/", (req, res) => {
       pathParams: [],
       queryParams: [],
     },
+    {
+      method: "GET",
+      path: "/anoboy",
+      description: "Anoboy",
+      pathParams: [],
+      queryParams: [],
+    },
   ];
 
   res.json(
