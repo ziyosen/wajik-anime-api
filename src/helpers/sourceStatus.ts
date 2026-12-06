@@ -1,6 +1,7 @@
 import otakudesuConfig from "@configs/otakudesu.config.js";
 import kuramanimeConfig from "@configs/kuramanime.config.js";
 import samehadakuConfig from "@configs/samehadaku.config.js";
+import anoboyConfig from "@configs/anoboy.config.js";
 import { userAgent } from "./getHTML.js";
 
 export interface ISourceStatus {
@@ -55,5 +56,6 @@ export async function probeSources(): Promise<ISourceStatus[]> {
     probe("samehadaku", samehadakuConfig.baseUrl),
     probe("samehadaku-engine", `${samehadakuConfig.apiBaseUrl}/samehadaku/home`),
     probe("animekiid", "https://animekiid.com"),
+    probe("anoboy", anoboyConfig.baseUrl),
   ]);
 }

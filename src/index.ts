@@ -8,6 +8,7 @@ import animekiidRouter from "@routes/animekiid.routes.js";
 import kuramanimeRouter from "@routes/kuramanime.routes.js";
 import catalogRouter from "@routes/catalog.routes.js";
 import zonaRouter from "@routes/zona.routes.js";
+import anoboyRouter from "@routes/anoboy.routes.js";
 import setPayload from "@helpers/setPayload.js";
 import { probeSources } from "@helpers/sourceStatus.js";
 import cors from "cors";
@@ -69,6 +70,13 @@ app.get("/", (req, res) => {
       pathParams: [],
       queryParams: [],
     },
+    {
+      method: "GET",
+      path: "/anoboy",
+      description: "Anoboy",
+      pathParams: [],
+      queryParams: [],
+    },
   ];
 
   res.json(
@@ -93,6 +101,7 @@ app.use("/samehadaku", samehadakuRouter);
 app.use("/animekiid", animekiidRouter);
 app.use("/katalog", catalogRouter);
 app.use("/zona", zonaRouter);
+app.use("/anoboy", anoboyRouter);
 
 app.use(errorHandler);
 
