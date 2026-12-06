@@ -2,6 +2,7 @@ import { clientCache } from "./middlewares/cache.js";
 import appConfig from "./configs/app.config.js";
 import express from "express";
 import errorHandler from "./middlewares/errorHandler.js";
+import anoboyRouter from "./routes/anoboy.routes.js";
 import otakudesuRouter from "./routes/otakudesu.routes.js";
 import samehadakuRouter from "./routes/samehadaku.routes.js";
 import animekiidRouter from "./routes/animekiid.routes.js";
@@ -35,6 +36,13 @@ app.get("/", (req, res) => {
             method: "GET",
             path: "/samehadaku",
             description: "Samehadaku (engine bellonime ditampung wajik)",
+            pathParams: [],
+            queryParams: [],
+        },
+        {
+            method: "GET",
+            path: "/anoboy",
+            description: "Anoboy (native anoboy.be, stream Blogger)",
             pathParams: [],
             queryParams: [],
         },
@@ -80,6 +88,7 @@ app.get("/sumber/status", async (req, res, next) => {
         next(err);
     }
 });
+app.use("/anoboy", anoboyRouter);
 app.use("/otakudesu", otakudesuRouter);
 app.use("/kuramanime", kuramanimeRouter);
 app.use("/samehadaku", samehadakuRouter);

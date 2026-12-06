@@ -1,3 +1,4 @@
+import anoboyConfig from "../configs/anoboy.config.js";
 import otakudesuConfig from "../configs/otakudesu.config.js";
 import kuramanimeConfig from "../configs/kuramanime.config.js";
 import samehadakuConfig from "../configs/samehadaku.config.js";
@@ -38,6 +39,7 @@ async function probe(source, url) {
    "API kita mati" vs "sumbernya yang memblokir server ini". */
 export async function probeSources() {
     return Promise.all([
+        probe("anoboy", anoboyConfig.baseUrl),
         probe("otakudesu", otakudesuConfig.baseUrl),
         probe("kuramanime", kuramanimeConfig.baseUrl),
         probe("samehadaku", samehadakuConfig.baseUrl),
