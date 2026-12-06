@@ -1,0 +1,180 @@
+// Parser Anichin — parsing HTML statis dengan regex, TANPA node-html-parser.
+// Alasan: sama seperti Anoboy — pola markup Anichin sudah terbukti stabil
+// lewat probe donghua-anichin-probe.py (2026-12-06, 2 judul,
+// ujung-ke-ujung) dan regex di sini adalah port dari probe itu, jadi
+// perilakunya sudah terverifikasi. Semua fungsi murni (string in ->
+// data out) sehingga gampang diuji tanpa HTTP: lihat test/test-anichin.ts.
+//
+// Pola URL yang dipakai Anichin:
+//   detail   : /series/<slug>/
+//   episode  : /<slug>-episode-<NN>-subtitle-indonesia/  (NN 2 digit, 03/04/05;
+//              3 digit kalau >= 100, mis. 114)
+//   pencarian: /?s=<keyword>
+//   server   : /<slug>-episode-<NN>-subtitle-indonesia/v/<N>/
+//   katalog  : /series/ (Daftar Donghua), /az-lists/?show=<huruf>
+
+import type {
+  IAnichinAnimeDetails,
+  IAnichinEpisodeDetails,
+  IAnichinEpisodeRef,
+  IAnichinSearchCard,
+  IAnichinServer,
+} from "../interfaces/anichin.interface.js";
+
+function stripTags(s: string): string {
+  return s.replace(/<[^>]+>/g, " ");
+}
+
+function cleanText(s: string): string {
+  return stripTags(s).replace(/\s+/g, " ").trim();
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&#8217;/g, "'")
+    .replace(/&mdash;/g, "—")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
+}
+
+export const anichinParser = {
+  /** Kartu hasil pencarian `/?s=<keyword>`: article.bs > a.tip. */
+  parseSearchResults(html: string): IAnichinSearchCard[] {
+    const out: IAnichinSearchCard[] = [];
+    const seen = new Set<string>();
+    for (const art of html.matchAll(
+      /<article class="bs"[^>]*>([\s\S]*?)<\/article>/g,
+    )) {
+      const block = art[1];
+      const a = /<a href="https:\/\/anichin\.com\.co\/series\/([a-z0-9-]+)\/"[^>]*title="([^"]+)"[^>]*class="tip"/.exec(block)
+        ?? /<a href="https:\/\/anichin\.com\.co\/series\/([a-z0-9-]+)\/"[^>]*class="tip"[^>]*title="([^"]+)"/.exec(block);
+      if (!a) continue;
+      const slug = a[1];
+      if (seen.has(slug)) continue;
+      seen.add(slug);
+      const img = /<img[^>]*(?:data-src|src)="(https:\/\/[^"]+)"[^>]*>/.exec(block)?.[1]
+        ?? /<img[^>]*src="(https:\/\/[^"]+)"[^>]*>/.exec(block)?.[1]
+        ?? null;
+      const h2 = /<h2[^>]*>([^<]+)<\/h2>/.exec(block)?.[1];
+      out.push({
+        slug,
+        poster: img && !img.startsWith("data:") ? img : null,
+        title: decodeEntities(cleanText(h2 ?? a[2])),
+        url: `https://anichin.com.co/series/${slug}/`,
+      });
+    }
+    return out;
+  },
+
+  /** Daftar episode dari seksi .eplister halaman series. */
+  parseEpisodeList(html: string, slug: string): IAnichinEpisodeRef[] {
+    // Struktur nyata .eplister (2026-12-07):
+    // <a href=".../<slug>-episode-03-subtitle-indonesia/">
+    //   <div class="epl-num">03</div>
+    //   <div class="epl-title">... Episode 03 Subtitle Indonesia</div>
+    const re = new RegExp(
+      'href="(https://anichin\\.com\\.co/([a-z0-9-]+)-episode-(\\d+)-subtitle-indonesia/)"[^>]*>\\s*<div class="epl-num">(\\d+)</div>\\s*<div class="epl-title">([^<]+)</div>',
+      "gs",
+    );
+    const eps: IAnichinEpisodeRef[] = [];
+    const seen = new Set<number>();
+    for (const m of html.matchAll(re)) {
+      if (m[2] !== slug) continue;
+      const num = Number(m[3]);
+      if (seen.has(num)) continue;
+      seen.add(num);
+      eps.push({ episode: num, url: m[1], label: cleanText(m[5]) });
+    }
+    // Fallback: kalau struktur .eplister berubah, ambil semua link episode.
+    if (!eps.length) {
+      const re2 = new RegExp(
+        'href="(https://anichin\\.com\\.co/([a-z0-9-]+)-episode-(\\d+)-subtitle-indonesia/)"',
+        "g",
+      );
+      for (const m of html.matchAll(re2)) {
+        if (m[2] !== slug) continue;
+        const num = Number(m[3]);
+        if (seen.has(num)) continue;
+        seen.add(num);
+        eps.push({ episode: num, url: m[1], label: `Episode ${num}` });
+      }
+    }
+    eps.sort((a, b) => a.episode - b.episode);
+    return eps;
+  },
+
+  /** Halaman series lengkap. Semua episode dalam satu halaman. */
+  parseAnimeDetails(html: string, slug: string): IAnichinAnimeDetails {
+    const title =
+      html.match(/<h1 class="entry-title"[^>]*>([^<]+)<\/h1>/)?.[1]?.trim()
+      ?? html.match(/<title>Nonton ([^<]+?) Sub Indo/)?.[1]?.trim()
+      ?? slug;
+    const status =
+      html.match(/<b>Status:<\/b>\s*([A-Za-z]+)/)?.[1] ?? null;
+    const poster =
+      html.match(/<meta property="og:image" content="([^"]+)"/)?.[1] ?? null;
+    const synopsisRaw = html.match(
+      /<div class="entry-content"[^>]*>([\s\S]{0,5000}?)<\/div>/i,
+    )?.[1];
+    // Genre ada di .genxed: <a href=".../genres/<slug>/" rel="tag">Label</a>
+    const genxed = html.match(/<div class="genxed">([\s\S]*?)<\/div>/)?.[1] ?? "";
+    const genres = [...genxed.matchAll(
+      /href="https:\/\/anichin\.com\.co\/genres\/[a-z0-9-]+\/" rel="tag">([^<]+)<\/a>/g,
+    )].map((m) => decodeEntities(cleanText(m[1])));
+    const episodes = this.parseEpisodeList(html, slug);
+    const latest = episodes.length ? episodes[episodes.length - 1].episode : 0;
+    return {
+      title: decodeEntities(cleanText(title)),
+      slug,
+      status,
+      poster,
+      synopsis: synopsisRaw ? decodeEntities(cleanText(synopsisRaw)) : null,
+      genres: [...new Set(genres)],
+      totalEpisodes: latest,
+      episodes,
+    };
+  },
+
+  /** Halaman episode: iframe embed + dropdown server mirror (/v/N/). */
+  parseEpisodePage(html: string, slug: string, episode: number, url: string): Omit<IAnichinEpisodeDetails, "stream"> {
+    const iframes: string[] = [];
+    for (const m of html.matchAll(
+      /<iframe[^>]*(?:data-litespeed-src|src)="(https?:\/\/[^"]+)"/g,
+    )) {
+      if (m[1] === "about:blank") continue;
+      if (!iframes.includes(m[1])) iframes.push(m[1]);
+    }
+    const servers: IAnichinServer[] = [];
+    for (const sel of html.matchAll(
+      /<select[^>]*class="mirror"[^>]*>(.*?)<\/select>/gs,
+    )) {
+      for (const o of sel[1].matchAll(
+        /<option value="([^"]+)"[^>]*>\s*([^<]+?)\s*<\/option>/g,
+      )) {
+        if (!o[1]) continue; // "Select Video Server" (value kosong)
+        servers.push({ label: o[2].trim(), serverPageUrl: o[1], iframeSrc: null });
+      }
+    }
+    // Kalau tidak ada dropdown server, pakai iframe langsung.
+    if (servers.length === 0) {
+      for (const src of iframes) {
+        servers.push({ label: hostLabel(src), serverPageUrl: null, iframeSrc: src });
+      }
+    }
+    return { slug, episode, url, servers };
+  },
+};
+
+function hostLabel(src: string): string {
+  if (src.includes("ok.ru")) return "OK.ru";
+  if (src.includes("dailymotion.com")) return "Dailymotion";
+  try {
+    return new URL(src).hostname.replace(/^www\./, "");
+  } catch {
+    return "Video";
+  }
+}
+
+export default anichinParser;

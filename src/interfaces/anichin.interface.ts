@@ -1,0 +1,75 @@
+// Tipe data Anichin — mengikuti bentuk interface Anoboy di wajik
+// (search card, details, episode, server, stream), tapi field-nya
+// disesuaikan dengan yang benar-benar ada di HTML Anichin
+// (terverifikasi 2026-12-07: series Dao + Tales of Herding Gods).
+//
+// Perbedaan utama vs Anoboy:
+// - Series di /series/<slug>/ (bukan /anime/<slug>/); daftar episode
+//   lengkap dalam satu halaman, tanpa pagination.
+// - Embed multi-HOST (OK.ru / Dailymotion), bukan multi-token satu
+//   host — stream-nya HLS (m3u8), bukan mp4 progresif.
+// - Server dropdown berisi URL halaman server /v/N/ (bukan base64);
+//   halaman server memuat iframe embed yang sama dengan halaman
+//   episode.
+
+export interface IAnichinSearchCard {
+  title: string;
+  slug: string;
+  poster: string | null;
+  url: string;
+}
+
+export interface IAnichinEpisodeRef {
+  episode: number;
+  url: string;
+  label: string;
+}
+
+export interface IAnichinAnimeDetails {
+  title: string;
+  slug: string;
+  status: string | null; // "Ongoing" | "Completed" | null
+  poster: string | null;
+  synopsis: string | null;
+  genres: string[];
+  totalEpisodes: number; // = nomor episode terbaru
+  episodes: IAnichinEpisodeRef[]; // semua episode, satu halaman
+}
+
+export interface IAnichinServer {
+  label: string; // "OK.ru" | "Dailymotion" | "Video" | ...
+  serverPageUrl: string | null; // https://anichin.com.co/.../v/1/
+  iframeSrc: string | null; // https://ok.ru/videoembed/<id> | geo.dailymotion.com/...
+}
+
+export interface IAnichinOkruFormat {
+  quality: string; // mobile | lowest | low | sd | hd | full
+  url: string; // vkuser.net, bertanda tangan + expiry
+}
+
+export interface IAnichinStream {
+  host: string; // "ok.ru" | "dailymotion"
+  hlsUrl: string; // manifest m3u8
+  // OK.ru saja: varian kualitas dari halaman videoembed.
+  formats: IAnichinOkruFormat[];
+  // Dailymotion saja: id video + judul dari metadata uploader.
+  videoId: string | null;
+  embedTitle: string | null;
+  // Hasil pengecekan manifest apa adanya — DICATAT, bukan disaring.
+  // Dailymotion 403 dari VM ini (2026-12-06/07) tapi 200 dari
+  // gateway menurut Hermes; hlsUrl TETAP dikembalikan supaya UI /
+  // gateway bisa mencoba sendiri.
+  hlsStatus: number | null; // 200 OK.ru; 403 Dailymotion (VM)
+  hlsContentType: string | null; // "application/x-mpegURL" kalau 200
+  manifestVerified: boolean; // true hanya kalau hlsStatus === 200
+}
+
+export interface IAnichinEpisodeDetails {
+  slug: string;
+  episode: number;
+  url: string;
+  servers: IAnichinServer[];
+  // Stream pertama yang berhasil di-resolve (OK.ru dulu,
+  // Dailymotion kedua). null kalau semua embed gagal.
+  stream: IAnichinStream | null;
+}
