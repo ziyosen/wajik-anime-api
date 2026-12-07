@@ -1,4 +1,8 @@
 // Resolver embed Blogger (blogger.com/video.g?token=...).
+// Dipakai BERSAMA oleh Anoboy dan Oploverz-backapi (streamUrl Blogger
+// episode lama) — JANGAN ubah jadi "itag tertinggi menang": itag
+// tertinggi bisa saja WebM (itag 43 360p), jadi bestItag selalu
+// memprioritaskan mime video/mp4 (mis. itag 22 720p) kalau ada.
 // Halaman video.g memuat streamingData (formats googlevideo, mp4
 // progresif — TIDAK ada m3u8). Ambil itag tertinggi (22 = 720p),
 // lalu verifikasi dengan Range request (harus 206 video/mp4).
