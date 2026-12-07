@@ -1,4 +1,7 @@
 import anoboyConfig from "../configs/anoboy.config.js";
+import oploverzBackapiConfig from "../configs/oploverz-backapi.config.js";
+import anichinConfig from "../configs/anichin.config.js";
+import komikuConfig from "../configs/komiku.config.js";
 import otakudesuConfig from "../configs/otakudesu.config.js";
 import kuramanimeConfig from "../configs/kuramanime.config.js";
 import samehadakuConfig from "../configs/samehadaku.config.js";
@@ -45,5 +48,8 @@ export async function probeSources() {
         probe("samehadaku", samehadakuConfig.baseUrl),
         probe("samehadaku-engine", `${samehadakuConfig.apiBaseUrl}/samehadaku/home`),
         probe("animekiid", "https://animekiid.com"),
+        probe("oploverz-backapi", `${oploverzBackapiConfig.baseUrl}/api/series?q=one%20piece`),
+        probe("anichin", anichinConfig.baseUrl),
+        probe("komiku", komikuConfig.baseUrl),
     ]);
 }

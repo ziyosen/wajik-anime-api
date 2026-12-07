@@ -3,6 +3,9 @@ import appConfig from "./configs/app.config.js";
 import express from "express";
 import errorHandler from "./middlewares/errorHandler.js";
 import anoboyRouter from "./routes/anoboy.routes.js";
+import oploverzBackapiRouter from "./routes/oploverz-backapi.routes.js";
+import anichinRouter from "./routes/anichin.routes.js";
+import komikuRouter from "./routes/komiku.routes.js";
 import otakudesuRouter from "./routes/otakudesu.routes.js";
 import samehadakuRouter from "./routes/samehadaku.routes.js";
 import animekiidRouter from "./routes/animekiid.routes.js";
@@ -43,6 +46,27 @@ app.get("/", (req, res) => {
             method: "GET",
             path: "/anoboy",
             description: "Anoboy (native anoboy.be, stream Blogger)",
+            pathParams: [],
+            queryParams: [],
+        },
+        {
+            method: "GET",
+            path: "/oploverz",
+            description: "Oploverz (backapi JSON, fallback episode Samehadaku -> Anoboy -> Oploverz)",
+            pathParams: [],
+            queryParams: [],
+        },
+        {
+            method: "GET",
+            path: "/anichin",
+            description: "Anichin (donghua, stream OK.ru / Dailymotion)",
+            pathParams: [],
+            queryParams: [],
+        },
+        {
+            method: "GET",
+            path: "/komiku",
+            description: "Komiku (baca komik, gambar hotlink img.komiku.org)",
             pathParams: [],
             queryParams: [],
         },
@@ -96,6 +120,9 @@ app.get("/sumber/status", async (req, res, next) => {
     }
 });
 app.use("/anoboy", anoboyRouter);
+app.use("/oploverz", oploverzBackapiRouter);
+app.use("/anichin", anichinRouter);
+app.use("/komiku", komikuRouter);
 app.use("/otakudesu", otakudesuRouter);
 app.use("/kuramanime", kuramanimeRouter);
 app.use("/samehadaku", samehadakuRouter);
