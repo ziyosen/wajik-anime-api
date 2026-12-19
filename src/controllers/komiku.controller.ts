@@ -205,7 +205,13 @@ const komikuController = {
     try {
       // Slug desimal diizinkan: chapter-1.1 / chapter-0.1 (dikonversi
       // ke varian tiap sumber di resolver).
-      const chapterSlug = String(req.params.chapterSlug ?? "").trim();
+      // Slug katalog bisa membawa ♡/%e2%99%a1: sanitasi, jangan 400.
+      const chapterSlug = String(req.params.chapterSlug ?? "")
+        .trim()
+        .replace(/%[0-9a-f]{2}/gi, "")
+        .replace(/[^a-z0-9.-]+/gi, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-+|-+$/g, "");
       if (!/^[a-z0-9][a-z0-9.-]*$/i.test(chapterSlug) || chapterSlug.includes(".."))
         throw Object.assign(new Error("chapterSlug tidak valid"), { status: 400 });
       const { details, source } = await resolveChapterImages(chapterSlug, "komiku");

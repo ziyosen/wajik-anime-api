@@ -10,7 +10,12 @@ import setPayload from "@helpers/setPayload.js";
 const SLUG = /^[a-z0-9][a-z0-9.-]*$/i;
 
 function slugParam(value: unknown): string {
-  const slug = String(value ?? "").trim();
+  const slug = String(value ?? "")
+    .trim()
+    .replace(/%[0-9a-f]{2}/gi, "")
+    .replace(/[^a-z0-9.-]+/gi, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
   if (!SLUG.test(slug) || slug.includes(".."))
     throw Object.assign(new Error("Slug tidak valid"), { status: 400 });
   return slug;
