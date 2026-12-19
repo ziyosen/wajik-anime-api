@@ -52,6 +52,26 @@ function cleanChapter(details) {
     return { ...details, images };
 }
 const chapterQuality = (d) => !d.images.length ? "empty" : d.images.every((im) => isDeadHost(im.url)) ? "dead" : "alive";
+/** Slug katalog Komikcast kadang dobel: magic-emperormagic-emperor,
+ *  the-demon-godthe-demon-godd (audit 2026-12-19: 5 judul, chapter
+ *  host gambar mati, fallback ikut slug dobel jadi tidak rescue).
+ *  Varian dedupe dicoba setelah slug asli. */
+export function dedupeSlugVariants(slug) {
+    const out = [slug];
+    for (let i = 4; i < slug.length - 3; i++) {
+        const a = slug.slice(0, i);
+        if (slug === a + a || slug === a + a + slug.slice(-1)) {
+            if (!out.includes(a))
+                out.push(a);
+        }
+    }
+    for (const v of [...out]) {
+        const stripped = v.replace(/-part-\d+$/, "");
+        if (stripped !== v && !out.includes(stripped))
+            out.push(stripped);
+    }
+    return out;
+}
 export function parseChapterSlug(chapterSlug) {
     const m = chapterSlug.match(/^(.+)-chapter-(\d+(?:[.-]\d+)?)$/);
     if (!m)
@@ -136,18 +156,22 @@ export async function resolveChapterImages(chapterSlug, preferred) {
         throw Object.assign(new Error("chapterSlug tidak dikenal"), { status: 400 });
     let deadFallback = null;
     const errors = [];
+    const parsed0 = parseChapterSlug(chapterSlug);
+    const slugVariants = dedupeSlugVariants(parsed0.prefix).map((prefix) => `${prefix}-chapter-${parsed0.numStr}`);
     for (const source of orderedSources(preferred)) {
-        try {
-            const details = await fetchChapterFrom(source, chapterSlug);
-            const quality = chapterQuality(details);
-            if (quality === "alive")
-                return { details, source };
-            if (quality === "dead" && !deadFallback)
-                deadFallback = { details: { ...details, deadImageHost: true }, source };
-            errors.push(`${source}: images ${quality}`);
-        }
-        catch (error) {
-            errors.push(source);
+        for (const variantSlug of slugVariants) {
+            try {
+                const details = await fetchChapterFrom(source, variantSlug);
+                const quality = chapterQuality(details);
+                if (quality === "alive")
+                    return { details, source };
+                if (quality === "dead" && !deadFallback)
+                    deadFallback = { details: { ...details, deadImageHost: true }, source };
+                errors.push(`${source}: images ${quality}`);
+            }
+            catch (error) {
+                errors.push(source);
+            }
         }
     }
     if (deadFallback)
@@ -207,7 +231,19 @@ export async function resolveMangaDetails(slug, preferred) {
             break;
         let details;
         try {
-            details = await fetchDetailsFrom(source, slug);
+            let lastErr = null;
+            details = undefined;
+            for (const variant of dedupeSlugVariants(slug)) {
+                try {
+                    details = await fetchDetailsFrom(source, variant);
+                    break;
+                }
+                catch (e) {
+                    lastErr = e;
+                }
+            }
+            if (!details)
+                throw lastErr ?? new Error("detail tidak ditemukan");
         }
         catch (error) {
             errors.push(source);

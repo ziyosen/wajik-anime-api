@@ -102,10 +102,11 @@ function regexPembedEmbeds(html) {
 function isBlockedEmbedHost(url) {
     try {
         const host = new URL(url).hostname.toLowerCase();
-        return host === "sametv.online" || host.endsWith(".sametv.online");
+        return host === "sametv.online" || host.endsWith(".sametv.online") ||
+            host === "desustream.net" || host.endsWith(".desustream.net");
     }
     catch {
-        return /sametv\.online/i.test(url);
+        return /sametv\.online|desustream\.net/i.test(url);
     }
 }
 function embedRank(url) {
@@ -131,6 +132,7 @@ function sortEmbedUrls(urls) {
 function sortServers(servers) {
     const seen = new Set();
     return servers
+        .map((s) => ({ ...s, label: (s.label || "Server").replace(/<[^>]*>/g, "").trim() || "Server" }))
         .filter((s) => s.url && s.url !== "about:blank" && !isBlockedEmbedHost(s.url) && !seen.has(s.url) && seen.add(s.url))
         .map((server, index) => ({ server, index }))
         .sort((a, b) => embedRank(a.server.url) - embedRank(b.server.url) || a.index - b.index)
@@ -1029,7 +1031,7 @@ const samehadakuController = {
                default tanpa daftar server (v2 biasanya punya server lebih banyak). */
             const v2Servers = parseV2Servers(root);
             mergeServers(v2Servers);
-            if (!v2Servers.length && activeBase !== SAMEHADAKU_V2_URL && (!serverList.length || embedList.length <= 1)) {
+            if (!v2Servers.length && activeBase !== SAMEHADAKU_V2_URL && serverList.length <= 2) {
                 /* v2 memakai slug alias: banyak episode .li berakhiran
                    "-subtitle-indonesia", di v2 akhiran itu dibuang. */
                 const v2Paths = [pathname];
@@ -1075,11 +1077,11 @@ const samehadakuController = {
             const allEmbedUrls = [...new Set([...embedList, ...serverList.map((s) => s.url)])];
             {
                 const statuses = await validateEmbeds(allEmbedUrls);
-                const anyUsable = allEmbedUrls.some((url) => statuses.get(url) !== "dead");
-                if (!anyUsable) {
+                const anyAlive = allEmbedUrls.some((url) => statuses.get(url) === "alive");
+                if (!anyAlive) {
                     const fallback = await findFallbackServers(episodeId, title, new Set(allEmbedUrls)).catch(() => []);
                     if (fallback.length) {
-                        serverList = [...fallback, ...serverList];
+                        serverList = [...fallback.map((f) => ({ ...f, label: f.label.replace(/<[^>]*>/g, "").trim() || "Server" })), ...serverList];
                         embedList = [...fallback.map((s) => s.url), ...embedList];
                         const sources = [...new Set(fallback.map((s) => s.label.split(" • ")[0]))];
                         fallbackNote = ` + fallback ${sources.join(", ")} (embed Samehadaku terdeteksi mati)`;
@@ -1090,10 +1092,16 @@ const samehadakuController = {
                             : "";
                     }
                 }
-                else if (allEmbedUrls.some((url) => statuses.get(url) === "dead")) {
-                    const rank = (url) => (statuses.get(url) === "dead" ? 1 : 0);
+                /* Urutan akhir: alive > unknown > dead; server terbukti mati
+                   dibuang bila ada alternatif (jangan tampilkan embed mati). */
+                {
+                    const rank = (url) => statuses.get(url) === "alive" ? 0 : statuses.get(url) === "dead" ? 2 : 1;
                     serverList = [...serverList].sort((a, b) => rank(a.url) - rank(b.url));
                     embedList = [...embedList].sort((a, b) => rank(a) - rank(b));
+                    if (serverList.some((srv) => rank(srv.url) < 2))
+                        serverList = serverList.filter((srv) => rank(srv.url) < 2);
+                    if (embedList.some((url) => rank(url) < 2))
+                        embedList = embedList.filter((url) => rank(url) < 2);
                 }
             }
             const iframeEl = embedList[0] || "";

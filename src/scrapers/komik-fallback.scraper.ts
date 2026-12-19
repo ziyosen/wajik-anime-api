@@ -81,6 +81,26 @@ function cleanChapter(details: ChapterDetails): ChapterDetails {
 const chapterQuality = (d: ChapterDetails): "alive" | "dead" | "empty" =>
   !d.images.length ? "empty" : d.images.every((im) => isDeadHost(im.url)) ? "dead" : "alive";
 
+
+/** Slug katalog Komikcast kadang dobel: magic-emperormagic-emperor,
+ *  the-demon-godthe-demon-godd (audit 2026-12-19: 5 judul, chapter
+ *  host gambar mati, fallback ikut slug dobel jadi tidak rescue).
+ *  Varian dedupe dicoba setelah slug asli. */
+export function dedupeSlugVariants(slug: string): string[] {
+  const out = [slug];
+  for (let i = 4; i < slug.length - 3; i++) {
+    const a = slug.slice(0, i);
+    if (slug === a + a || slug === a + a + slug.slice(-1)) {
+      if (!out.includes(a)) out.push(a);
+    }
+  }
+  for (const v of [...out]) {
+    const stripped = v.replace(/-part-\d+$/, "");
+    if (stripped !== v && !out.includes(stripped)) out.push(stripped);
+  }
+  return out;
+}
+
 export function parseChapterSlug(chapterSlug: string) {
   const m = chapterSlug.match(/^(.+)-chapter-(\d+(?:[.-]\d+)?)$/);
   if (!m) return null;
@@ -179,9 +199,14 @@ export async function resolveChapterImages(
     throw Object.assign(new Error("chapterSlug tidak dikenal"), { status: 400 });
   let deadFallback: { details: ChapterDetails; source: KomikSource } | null = null;
   const errors: string[] = [];
+  const parsed0 = parseChapterSlug(chapterSlug)!;
+  const slugVariants = dedupeSlugVariants(parsed0.prefix).map(
+    (prefix) => `${prefix}-chapter-${parsed0.numStr}`,
+  );
   for (const source of orderedSources(preferred)) {
+   for (const variantSlug of slugVariants) {
     try {
-      const details = await fetchChapterFrom(source, chapterSlug);
+      const details = await fetchChapterFrom(source, variantSlug);
       const quality = chapterQuality(details);
       if (quality === "alive") return { details, source };
       if (quality === "dead" && !deadFallback)
@@ -190,6 +215,7 @@ export async function resolveChapterImages(
     } catch (error) {
       errors.push(source);
     }
+   }
   }
   if (deadFallback) return deadFallback;
   throw Object.assign(
@@ -259,7 +285,13 @@ export async function resolveMangaDetails(
     if (primary && detailComplete(primary.details)) break;
     let details: MangaDetails;
     try {
-      details = await fetchDetailsFrom(source, slug);
+      let lastErr: unknown = null;
+      details = undefined as unknown as MangaDetails;
+      for (const variant of dedupeSlugVariants(slug)) {
+        try { details = await fetchDetailsFrom(source, variant); break; }
+        catch (e) { lastErr = e; }
+      }
+      if (!details) throw lastErr ?? new Error("detail tidak ditemukan");
     } catch (error) {
       errors.push(source);
       continue;

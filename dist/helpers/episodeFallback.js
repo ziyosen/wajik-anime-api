@@ -28,13 +28,21 @@ import anoboyParser from "../parsers/anoboy.parser.js";
 import oploverzParser from "../parsers/oploverz-backapi.parser.js";
 import otakudesuParser from "../parsers/otakudesu.parser.js";
 import otakudesuScraper from "../scrapers/otakudesu.scraper.js";
-const VALIDATE_TIMEOUT_MS = 5_000;
-const SOURCE_BUDGET_MS = 12_000;
+const VALIDATE_TIMEOUT_MS = 3_500;
+const SOURCE_BUDGET_MS = 8_000;
 const ALIVE_TTL_MS = 30 * 60_000;
 const DEAD_TTL_MS = 10 * 60_000;
 const FALLBACK_TTL_MS = 30 * 60_000;
 const FALLBACK_NEGATIVE_TTL_MS = 5 * 60_000;
-const RISKY_HOST = /(^|\.)blogger\.com$|(^|\.)blogspot\.|(^|\.)filedon\.|(^|\.)bioskop\.|(^|\.)turbovid|(^|\.)dood\.|(^|\.)upbolt\./i;
+/* Audit luas 2026-12-19 malam (193 judul, 329 episode): default server
+ * mati 56/329, host tersering kotaksb/embed2.kotaksb (30), streamapi
+ * (8), helvid/turbovid/bioskop/kotakanimeid. Host-host itu sebelumnya
+ * "unknown = dipercaya" sehingga fallback tidak pernah jalan dan Bos
+ * kena player mati. Sekarang SEMUA host embed divalidasi; 403 tanpa
+ * XFO tetap unknown (bisa bot-block egress), koneksi putus/404/5xx/
+ * X-Frame-Options SAMEORIGIN|DENY = dead (desustream.net persis:
+ * 403 + XFO SAMEORIGIN, browser Bos "menolak untuk terhubung"). */
+const RISKY_HOST = /./;
 function hostOf(url) {
     try {
         return new URL(url).hostname.toLowerCase();
@@ -99,9 +107,19 @@ async function probeEmbed(url) {
         return "dead";
     }
     if (res.status === 401 || res.status === 403) {
-        /* Diblokir dari egress server belum tentu mati di browser. */
+        const xfo403 = (res.headers.get("x-frame-options") || "").toLowerCase();
         await res.body?.cancel().catch(() => undefined);
-        return "unknown";
+        /* 403 + XFO SAMEORIGIN (desustream) = pasti tidak bisa di-iframe. */
+        return xfo403.includes("sameorigin") || xfo403.includes("deny")
+            ? "dead"
+            : "unknown";
+    }
+    const xfo = (res.headers.get("x-frame-options") || "").toLowerCase();
+    const csp = (res.headers.get("content-security-policy") || "").toLowerCase();
+    if (xfo.includes("sameorigin") || xfo.includes("deny") ||
+        (/frame-ancestors/.test(csp) && !/frame-ancestors[^;]*\*/.test(csp))) {
+        await res.body?.cancel().catch(() => undefined);
+        return "dead";
     }
     const body = await readBodyCapped(res);
     if (/video is unavailable|video unavailable|file not found|video not found|file (?:was )?deleted|video (?:was )?deleted/i.test(body)) {
@@ -143,10 +161,10 @@ export async function validateEmbeds(urls) {
         const statuses = await Promise.all(batch.map((u) => validateEmbed(u)));
         batch.forEach((u, i) => result.set(u, statuses[i]));
     };
-    await probeBatch(risky.slice(0, 3));
-    const firstAlive = risky.slice(0, 3).some((u) => result.get(u) !== "dead");
-    if (!firstAlive && risky.length > 3)
-        await probeBatch(risky.slice(3, 9));
+    await probeBatch(risky.slice(0, 6));
+    const firstAlive = risky.slice(0, 6).some((u) => result.get(u) === "alive");
+    if (!firstAlive && risky.length > 6)
+        await probeBatch(risky.slice(6, 14));
     for (const url of risky)
         if (!result.has(url))
             result.set(url, "unknown");
