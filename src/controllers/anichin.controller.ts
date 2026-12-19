@@ -8,10 +8,40 @@ import type { Request, Response, NextFunction } from "express";
 import anichinScraper from "@scrapers/anichin.scraper.js";
 import setPayload from "@helpers/setPayload.js";
 
+function pageParam(req: Request): number {
+  const page = Number(req.query.page ?? 1);
+  if (!Number.isInteger(page) || page < 1 || page > 1000)
+    throw Object.assign(new Error("Parameter page tidak valid"), { status: 400 });
+  return page;
+}
+
+function paginationOf(
+  page: number,
+  r: { hasNextPage: boolean; totalPages: number | null },
+): IPagination {
+  return {
+    currentPage: page,
+    prevPage: page > 1 ? page - 1 : null,
+    hasPrevPage: page > 1,
+    nextPage: r.hasNextPage ? page + 1 : null,
+    hasNextPage: r.hasNextPage,
+    totalPages: r.totalPages,
+  };
+}
+
 const anichinController = {
   async getRoot(req: Request, res: Response, next: NextFunction) {
     const routes: IRouteData[] = [
       { method: "GET", path: "/anichin", description: "Anichin (donghua)", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/anichin/home", description: "Katalog donghua: latest/popular/ongoing/completed", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/anichin/latest", description: "Donghua update terbaru", pathParams: [], queryParams: [{ key: "page", value: "number", defaultValue: "1", required: false }] },
+      { method: "GET", path: "/anichin/ongoing", description: "Donghua ongoing", pathParams: [], queryParams: [{ key: "page", value: "number", defaultValue: "1", required: false }] },
+      { method: "GET", path: "/anichin/completed", description: "Donghua completed", pathParams: [], queryParams: [{ key: "page", value: "number", defaultValue: "1", required: false }] },
+      { method: "GET", path: "/anichin/popular", description: "Donghua populer", pathParams: [], queryParams: [{ key: "page", value: "number", defaultValue: "1", required: false }] },
+      { method: "GET", path: "/anichin/movies", description: "Donghua/anime movie (type=Movie)", pathParams: [], queryParams: [{ key: "page", value: "number", defaultValue: "1", required: false }] },
+      { method: "GET", path: "/anichin/genres", description: "Daftar genre donghua", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/anichin/genres/{genreId}", description: "Donghua per genre", pathParams: [{ key: "genreId", value: "string", defaultValue: null, required: true }], queryParams: [{ key: "page", value: "number", defaultValue: "1", required: false }] },
+      { method: "GET", path: "/anichin/schedule", description: "Jadwal rilis per hari", pathParams: [], queryParams: [] },
       {
         method: "GET",
         path: "/anichin/search",
@@ -38,6 +68,79 @@ const anichinController = {
       },
     ];
     res.json(setPayload(res, { message: "Status: OK 🚀", data: { routes } }));
+  },
+
+
+  async getHome(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.json(setPayload(res, { data: await anichinScraper.getHome() }));
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async getCatalogList(
+    kind: "latest" | "ongoing" | "completed" | "popular" | "movies",
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const page = pageParam(req);
+      const opts =
+        kind === "popular"
+          ? { order: "popular", page }
+          : kind === "movies"
+            ? { type: "Movie", order: "update", page }
+          : kind === "latest"
+            ? { order: "update", page }
+            : { status: kind, order: "update", page };
+      const result = await anichinScraper.getCatalog(opts);
+      res.json(
+        setPayload(res, {
+          data: { animeList: result.animeList },
+          pagination: paginationOf(page, result),
+        }),
+      );
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async getGenres(req: Request, res: Response, next: NextFunction) {
+    try {
+      const genreList = await anichinScraper.getGenres();
+      res.json(setPayload(res, { data: { genreList } }));
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async getGenreAnimes(req: Request, res: Response, next: NextFunction) {
+    try {
+      const genreId = String(req.params.genreId ?? "").trim();
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(genreId))
+        throw Object.assign(new Error("genreId tidak valid"), { status: 400 });
+      const page = pageParam(req);
+      const result = await anichinScraper.getGenreAnimes(genreId, page);
+      res.json(
+        setPayload(res, {
+          data: { animeList: result.animeList },
+          pagination: paginationOf(page, result),
+        }),
+      );
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async getSchedule(req: Request, res: Response, next: NextFunction) {
+    try {
+      const days = await anichinScraper.getSchedule();
+      res.json(setPayload(res, { data: { days } }));
+    } catch (error) {
+      next(error);
+    }
   },
 
   async getSearchedAnimes(req: Request, res: Response, next: NextFunction) {

@@ -78,3 +78,29 @@ export interface IAnichinEpisodeDetails {
   // Dailymotion kedua). null kalau semua embed gagal.
   stream: IAnichinStream | null;
 }
+
+/* Kartu katalog (listupd/.bsx) untuk home/latest/ongoing/completed/
+   popular/genre/schedule. Field yang tidak ada di kartu sumber
+   (score/genres/episode di katalog series) = null/[] apa adanya,
+   tidak diisi dari fetch detail per judul. slug = slug /series/
+   yang sama dengan endpoint /anichin/series/:slug. */
+export interface IAnichinCard {
+  title: string;
+  slug: string;
+  poster: string | null;
+  status: string | null; // "Ongoing" | "Completed" | null (jadwal)
+  type: string | null; // label .typez sumber, mis. "Anime"
+  episode: number | null; // hanya kartu episode; katalog series null
+  score: number | null; // hanya bila kartu memuat .numscore
+  genres: string[];
+}
+
+export interface IAnichinGenreRef {
+  title: string;
+  genreId: string;
+}
+
+export interface IAnichinScheduleDay {
+  day: string; // "Monday" .. "Sunday"
+  animeList: IAnichinCard[];
+}

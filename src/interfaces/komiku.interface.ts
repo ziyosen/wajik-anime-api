@@ -51,3 +51,22 @@ export interface IKomikuChapterDetails {
   nextChapterSlug: string | null;
   images: IKomikuChapterImage[]; // terurut sesuai urutan baca
 }
+
+/* Kartu katalog komik untuk home/popular/latest/ongoing/completed/
+   genre. Sumber katalog saat ini Komikcast (Komiku 403 dari egress
+   server; lihat controller) — slug yang sama diterima endpoint
+   /komiku/manga/:slug lewat rantai fallback existing. */
+export interface IKomikuCatalogCard {
+  title: string;
+  slug: string;
+  poster: string | null;
+  type: string | null; // "Manga" | "Manhwa" | "Manhua" | null
+  status: string | null; // terisi pada endpoint ongoing/completed
+  latestChapter: number | null;
+  genres: string[]; // terisi pada endpoint genre
+}
+
+export interface IKomikuGenreRef {
+  title: string;
+  genreId: string;
+}

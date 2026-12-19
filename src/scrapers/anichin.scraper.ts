@@ -18,6 +18,7 @@ import { resolveOkru } from "../helpers/resolveOkru.js";
 import { resolveDailymotion } from "../helpers/resolveDailymotion.js";
 import type {
   IAnichinAnimeDetails,
+  IAnichinCard,
   IAnichinEpisodeDetails,
   IAnichinSearchCard,
   IAnichinStream,
@@ -40,13 +41,22 @@ async function fetchHTML(pathname: string): Promise<string> {
         signal: AbortSignal.timeout(30000),
       });
       if (!r.ok) throw new Error(`Anichin HTTP ${r.status} untuk ${url}`);
-      if (pathname.startsWith("/series/") && new URL(r.url).pathname === "/")
+      // Mirror .moe me-redirect path tak dikenal ke home (200):
+      // itu kegagalan, bukan halaman yang diminta.
+      if (
+        pathname !== "/" &&
+        !pathname.startsWith("/?") &&
+        new URL(r.url).pathname === "/"
+      )
         throw new Error("Anichin mirror redirect ke home");
       const html = await r.text();
       if (!html.trim()) throw new Error(`Anichin halaman kosong untuk ${url}`);
       return html;
     } catch (err) {
-      lastError = err;
+      // Error HTTP asli (mis. 404 genre) jangan tertimpa error
+      // generik mirror berikutnya.
+      if (!/HTTP \d{3}/.test(String((lastError as Error)?.message ?? "")))
+        lastError = err;
     }
   }
   throw lastError ?? new Error("Anichin semua mirror gagal");
@@ -155,14 +165,89 @@ const anichinScraper = {
 
   /** GET /series/<slug>/ — semua episode dalam satu halaman. */
   async getSeriesDetails(slug: string): Promise<IAnichinAnimeDetails> {
+    let wpDetails: IAnichinAnimeDetails | null = null;
     try {
       const html = await fetchHTML(`/series/${slug}/`);
-      const details = anichinParser.parseAnimeDetails(html, slug);
-      if (details.episodes.length) return details;
-      throw new Error("Anichin series kosong di mirror WP");
+      wpDetails = anichinParser.parseAnimeDetails(html, slug);
+      if (wpDetails.episodes.length) return wpDetails;
     } catch {
-      return fetchSeriesFromSpace(slug);
+      wpDetails = null;
     }
+    try {
+      return await fetchSeriesFromSpace(slug);
+    } catch (err) {
+      // Series upcoming/baru: halaman WP asli tapi .eplister
+      // masih kosong di sumber — kembalikan detail apa adanya
+      // (episodes: []) daripada 500.
+      if (wpDetails && wpDetails.title !== slug) return wpDetails;
+      throw err;
+    }
+  },
+
+
+  /**
+   * Katalog /series/?page=&status=&type=&order= — satu-satunya
+   * jalur filter yang benar-benar bekerja di .com.co
+   * (terverifikasi 2026-12-19; /anime/, /ongoing/, /completed/
+   * 404). latest = order=update (tautan "View All" Latest
+   * Release di home sumber), popular = order=popular,
+   * ongoing/completed = status + order=update.
+   */
+  async getCatalog(opts: {
+    status?: string;
+    type?: string;
+    order: string;
+    page: number;
+  }): Promise<{ animeList: IAnichinCard[]; hasNextPage: boolean; totalPages: number | null }> {
+    const q = new URLSearchParams({
+      page: String(opts.page),
+      status: opts.status ?? "",
+      type: opts.type ?? "",
+      order: opts.order,
+    });
+    const html = await fetchHTML(`/series/?${q}`);
+    const result = anichinParser.parseCatalogCards(html, opts.page);
+    if (!result.animeList.length && opts.page === 1)
+      throw new Error("Anichin katalog kosong (mirror berubah?)");
+    return result;
+  },
+
+  /** Home = 4 potongan katalog asli (slug series pasti cocok). */
+  async getHome() {
+    const [latest, popular, ongoing, completed] = await Promise.all([
+      this.getCatalog({ order: "update", page: 1 }),
+      this.getCatalog({ order: "popular", page: 1 }),
+      this.getCatalog({ status: "ongoing", order: "update", page: 1 }),
+      this.getCatalog({ status: "completed", order: "update", page: 1 }),
+    ]);
+    const slice = (r: { animeList: IAnichinCard[] }) => r.animeList.slice(0, 12);
+    return {
+      latest: slice(latest),
+      popular: slice(popular),
+      ongoing: slice(ongoing),
+      completed: slice(completed),
+    };
+  },
+
+  async getGenres() {
+    const html = await fetchHTML("/genres-list/");
+    const genreList = anichinParser.parseGenreList(html);
+    if (!genreList.length) throw new Error("Anichin daftar genre kosong");
+    return genreList;
+  },
+
+  async getGenreAnimes(genreId: string, page: number) {
+    const path = page > 1 ? `/genres/${genreId}/page/${page}/` : `/genres/${genreId}/`;
+    const html = await fetchHTML(path);
+    return anichinParser.parseCatalogCards(html, page);
+  },
+
+  /** Jadwal /jadwal/ (jalur /schedule/ 404 di sumber). */
+  async getSchedule() {
+    const html = await fetchHTML("/jadwal/");
+    const days = anichinParser.parseSchedule(html);
+    if (!days.length) throw new Error("Anichin jadwal kosong");
+    return days;
   },
 
   /**
@@ -175,8 +260,25 @@ const anichinScraper = {
     episode: number,
   ): Promise<IAnichinEpisodeDetails> {
     const epNum = String(episode).padStart(2, "0");
-    const url = `/${slug}-episode-${epNum}-subtitle-indonesia/`;
-    const html = await fetchHTML(url);
+    let url = `/${slug}-episode-${epNum}-subtitle-indonesia/`;
+    let html: string;
+    try {
+      html = await fetchHTML(url);
+    } catch {
+      // Prefix episode bisa beda dari slug series: ambil URL
+      // episode asli dari .eplister halaman series.
+      const seriesHtml = await fetchHTML(`/series/${slug}/`);
+      const ref = anichinParser
+        .parseEpisodeList(seriesHtml, slug)
+        .find((e) => e.episode === episode);
+      if (!ref)
+        throw Object.assign(
+          new Error(`Anichin episode ${episode} tidak ditemukan`),
+          { status: 404 },
+        );
+      url = new URL(ref.url).pathname;
+      html = await fetchHTML(url);
+    }
     const parsed = anichinParser.parseEpisodePage(
       html,
       slug,
