@@ -18,7 +18,7 @@ const appConfig: IAppConfig = {
    *    {...props}
    *  }
    */
-  sourceUrl: true,
+  sourceUrl: false,
 };
 
 export default appConfig;

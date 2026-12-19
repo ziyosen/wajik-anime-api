@@ -5,13 +5,13 @@ import samehadakuConfig from "@configs/samehadaku.config.js";
 import setPayload from "@helpers/setPayload.js";
 import getHTML, { userAgent } from "@helpers/getHTML.js";
 
-const { baseUrl, apiBaseUrl } = samehadakuConfig;
-const SAMEHADAKU_V2_URL = "https://v2.samehadaku.how";
+const { baseUrl } = samehadakuConfig;
+const SAMEHADAKU_V2_URL = samehadakuConfig.mirrorUrl || "https://v1.samehadaku.si";
 
-/* Fallback mirror v2 (riset Hermes 1 Des 2026):
+/* Fallback mirror v1 (riset Hermes 1 Des 2026):
    samehadaku.li TIDAK menyimpan halaman series untuk banyak judul
    (mis. boruto-naruto-next-generations 404 di .li) dan beberapa episode
-   hanya ada di mirror v2 — sedangkan v2.samehadaku.how punya semuanya.
+   hanya ada di mirror v1 — sedangkan v1.samehadaku.si punya semuanya.
    Detail anime & episode di .li yang kosong/404 dicoba ulang di v2. */
 async function getHTMLV2(pathname: string, ref?: string): Promise<string> {
   return getHTML(SAMEHADAKU_V2_URL, pathname, ref);
@@ -89,16 +89,15 @@ function findV2ServerEmbed(
   return pick(true) || pick(false);
 }
 
-/* Ambil URL embed server lewat mirror v2 (tanpa admin-ajax):
+/* Ambil URL embed server lewat mirror v1 (tanpa admin-ajax):
    halaman episode dicari lewat shortlink WordPress `/?p=<post>` — WP
    me-redirect ke permalink episode (terverifikasi live 3 Des 2026:
    ?p=55722 -> .../kikansha-no-mahou-wa-tokubetsu-desu-season-2-episode-9/).
    Kembalikan null bila halaman/server tidak ketemu supaya pemanggil
-   bisa jatuh ke jalur lama (proxy engine). */
+   kembalikan null. */
 async function getNativeServerUrl(
   serverId: string,
 ): Promise<{ label: string; url: string } | null> {
-  if (/^https?:\/\//.test(serverId)) return { label: "Server", url: serverId };
   const triple = derawrServerId(serverId);
   if (!triple) return null;
   const html = await getHTMLV2(`/?p=${triple.post}`);
@@ -106,24 +105,6 @@ async function getNativeServerUrl(
   return findV2ServerEmbed(root, triple);
 }
 
-/* Samehadaku di wajik (riset 2026-10-08):
-   Parser Samehadaku yang terbukti jalan ada di bellonime-api-backup
-   (fetch ala browser + parser Cheerio lengkap), sedangkan parser
-   Samehadaku bawaan wajik masih kosong. Supaya UI bellonime-same bisa
-   langsung menampung dari wajik, route /samehadaku/* diteruskan ke
-   engine bellonime (SAMEHADAKU_API_BASE_URL, default service internal
-   127.0.0.1:3002). Balasan diteruskan apa adanya — bentuk datanya sama
-   persis dengan yang UI harapkan. Port native parser ke wajik adalah
-   langkah riset berikutnya, bukan sekarang. */
-
-async function readRawBody(req: Request): Promise<Buffer | undefined> {
-  if (req.method === "GET" || req.method === "HEAD") return undefined;
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return chunks.length ? Buffer.concat(chunks) : undefined;
-}
 
 /* Pencarian Samehadaku native (riset lanjutan 2026-10-08):
    Parser lama di engine bellonime membaca kartu `.animpost` dari
@@ -385,7 +366,7 @@ async function searchSamehadakuRest(q: string, page: number) {
   const hasNextPage = items.length === SEARCH_PER_PAGE;
 
   /* Fallback riset 2026-10-09: samehadaku.li memang tidak menyimpan
-     beberapa judul (mis. "naruto"), tetapi mirror v2.samehadaku.how
+     beberapa judul (mis. "naruto"), tetapi mirror v1.samehadaku.si
      punya semuanya. Kalau WP REST kosong, coba HTML v2 (pola sama
      dengan parser batch native). Selector v2: .animepost langsung. */
   if (!animeList.length) {
@@ -496,7 +477,7 @@ async function getNativeAnimeDetails(animeId: string) {
     getHTML(baseUrl, `/anime/${slug}/`).catch(() => ""),
   ]);
   const wpItem: IWpAnimeItem | undefined = Array.isArray(wpItems) ? wpItems[0] : undefined;
-  /* Fallback mirror v2: .li sering tidak menyimpan halaman series
+  /* Fallback mirror v1: .li sering tidak menyimpan halaman series
      (boruto-naruto-next-generations 404) — v2 punya datanya. */
   let activeRoot = parse(html) as unknown as HTMLElement;
   let mirror = "samehadaku.li";
@@ -506,7 +487,7 @@ async function getNativeAnimeDetails(animeId: string) {
       const v2Root = parse(v2Html) as unknown as HTMLElement;
       if (v2Root.querySelectorAll("a[href]").length) {
         activeRoot = v2Root;
-        mirror = "v2.samehadaku.how";
+        mirror = "v1.samehadaku.si";
       }
     } catch {
       /* tetap pakai halaman .li (mungkin kosong) */
@@ -547,7 +528,7 @@ async function getNativeAnimeDetails(animeId: string) {
     .filter((ep) => ep.episodeId)
     .sort((a, b) => Number(a.title || 0) - Number(b.title || 0));
 
-  /* Fallback daftar episode di mirror v2: tema v2 tidak memakai .epl-num,
+  /* Fallback daftar episode di mirror v1: tema v2 tidak memakai .epl-num,
      episode-nya berupa tautan `<a href=".../<slug>-episode-<n>.../">N</a>`. */
   if (!episodeList.length) {
     const epPattern = /^(https?:\/\/[^/]+)?\/([a-z0-9-]+-episode-[\d.]+[^/]*)\/?$/i;
@@ -565,7 +546,7 @@ async function getNativeAnimeDetails(animeId: string) {
         title: Number.isFinite(num) ? num : null,
         episodeId,
         href: `/samehadaku/episode/${episodeId}`,
-        samehadakuUrl: new URL(`/${episodeId}/`, mirror === "v2.samehadaku.how" ? SAMEHADAKU_V2_URL : baseUrl).toString(),
+        samehadakuUrl: new URL(`/${episodeId}/`, mirror === "v1.samehadaku.si" ? SAMEHADAKU_V2_URL : baseUrl).toString(),
         releasedOn: "",
       });
     });
@@ -754,7 +735,7 @@ async function getNativeBatchDetails(batchId: string) {
     english: "",
     status: "",
     type: "Batch",
-    source: "Samehadaku v2",
+    source: "Samehadaku v1",
     score: "",
     duration: "",
     episodes: "",
@@ -815,29 +796,40 @@ async function getNativeSchedule() {
 const samehadakuController = {
   async getRoot(req: Request, res: Response, next: NextFunction) {
     const routes: IRouteData[] = [
-      { method: "GET", path: "/samehadaku/home", description: "Halaman utama (engine bellonime)", pathParams: [], queryParams: [] },
-      { method: "GET", path: "/samehadaku/anime", description: "Daftar semua anime (engine bellonime)", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/samehadaku/home", description: "Halaman utama (native, arsip update terbaru)", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/samehadaku/anime", description: "Daftar anime (native, arsip)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/ongoing", description: "Anime ongoing (native samehadaku.li)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/completed", description: "Anime completed (native samehadaku.li)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/popular", description: "Anime popular (native samehadaku.li)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/movies", description: "Anime movie (native samehadaku.li)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/genres", description: "Semua genre (native samehadaku.li)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/genres/{genreId}", description: "Anime per genre (native samehadaku.li)", pathParams: [], queryParams: [] },
-      { method: "GET", path: "/samehadaku/schedule", description: "Jadwal rilis (native v2.samehadaku.how)", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/samehadaku/schedule", description: "Jadwal rilis (native v1.samehadaku.si)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/search", description: "Pencarian (native samehadaku.li)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/anime/{animeId}", description: "Detail anime (native samehadaku.li)", pathParams: [], queryParams: [] },
-      { method: "GET", path: "/samehadaku/batch", description: "Daftar batch (native v2.samehadaku.how)", pathParams: [], queryParams: [] },
-      { method: "GET", path: "/samehadaku/batch/{batchId}", description: "Detail batch + link unduhan (native v2.samehadaku.how)", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/samehadaku/batch", description: "Daftar batch (native v1.samehadaku.si)", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/samehadaku/batch/{batchId}", description: "Detail batch + link unduhan (native v1.samehadaku.si)", pathParams: [], queryParams: [] },
       { method: "GET", path: "/samehadaku/episode/{episodeId}", description: "Detail episode (native samehadaku.li)", pathParams: [], queryParams: [] },
-      { method: "GET", path: "/samehadaku/server/{serverId}", description: "URL embed satu server (native v2.samehadaku.how, fallback engine bellonime)", pathParams: [], queryParams: [] },
+      { method: "GET", path: "/samehadaku/server/{serverId}", description: "URL embed satu server (native v1.samehadaku.si)", pathParams: [], queryParams: [] },
     ];
 
     res.json(
       setPayload(res, {
-        message: "Status: OK (engine bellonime via tampung wajik)",
-        data: { sourceUrl: baseUrl, engine: apiBaseUrl, routes },
+        message: "Status: OK (native, tanpa engine lokal)",
+        data: { routes },
       })
     );
+  },
+
+  async homeNative(req: Request, res: Response, next: NextFunction) {
+    try {
+      const page = pageFromRequest(req);
+      const { animeList, pagination } = await fetchNativeArchive(
+        archivePath({ status: "", type: "", order: "update", page: String(page) }),
+        page
+      );
+      res.json(setPayload(res, { data: { animeList }, pagination }));
+    } catch (err) { next(err); }
   },
 
   async searchNative(req: Request, res: Response, next: NextFunction) {
@@ -969,14 +961,14 @@ const samehadakuController = {
         html = "";
       }
 
-      /* Fallback mirror v2: episode banyak judul tidak ada di .li (boruto
+      /* Fallback mirror v1: episode banyak judul tidak ada di .li (boruto
          dst) dan hanya ada di v2. Kalau .li gagal, coba v2 langsung. */
       if (!html) {
         html = await getHTMLV2(pathname);
         activeBase = SAMEHADAKU_V2_URL;
       }
       let root = parse(html) as unknown as HTMLElement;
-      let mirrorNote = activeBase === SAMEHADAKU_V2_URL ? "mirror v2.samehadaku.how" : "native samehadaku.li";
+      let mirrorNote = activeBase === SAMEHADAKU_V2_URL ? "mirror v1.samehadaku.si" : "native samehadaku.li";
 
       const title = textOf(root.querySelector("h1.entry-title") || root.querySelector(".title h1") || root.querySelector("title"));
 
@@ -1004,7 +996,7 @@ const samehadakuController = {
         }))
         .filter((s) => s.url);
 
-      /* Fallback server mirror v2: tema v2 memuat server sebagai tombol
+      /* Fallback server mirror v1: tema v2 memuat server sebagai tombol
          [data-embed] (markup iframe ter-escape) tanpa tautan biasa.
          Dipakai juga untuk MEMPERKAYA episode .li yang cuma punya embed
          default tanpa daftar server (v2 biasanya punya server lebih banyak). */
@@ -1025,7 +1017,7 @@ const samehadakuController = {
               if (!embedList.includes(server.url)) embedList.push(server.url);
             }
             if (v2Extra.length) {
-              mirrorNote = "samehadaku.li + server mirror v2.samehadaku.how";
+              mirrorNote = "samehadaku.li + server mirror v1.samehadaku.si";
               break;
             }
           } catch {
@@ -1073,16 +1065,7 @@ const samehadakuController = {
   },
 
   /* URL embed satu server, native v2 (patch parser v2, 3 Des 2026):
-     Jalur lama (/server/:serverId -> proxy -> engine -> POST
-     admin-ajax.php action=player_ajax di samehadaku.li) mati 403
-     per-endpoint oleh Cloudflare walau cookie cf_clearance baru — jadi
-     server diambil dari tombol [data-embed] mirror v2.samehadaku.how
-     (pola yang sama dengan episodeNative/parseV2Servers): serverId
-     engine di-decode ke triple post-nume-type, halaman episode dibuka
-     lewat shortlink WP `/?p=<post>`, lalu dicari tombol yang cocok.
-     Bila v2 gagal (fetch error / tombol tidak ketemu / serverId bukan
-     triple valid), jatuh ke proxy engine seperti semula — perilaku lama
-     dipertahankan sebagai fallback, bukan dihapus. */
+     Bila tidak ketemu, balas 404 jujur (tanpa engine lokal). */
   async serverNative(req: Request, res: Response, next: NextFunction) {
     try {
       const serverId = String(req.params.serverId || "").trim();
@@ -1105,52 +1088,19 @@ const samehadakuController = {
               url: found.url,
               label: found.label,
               serverId,
-              source: "v2.samehadaku.how",
+              source: "v1.samehadaku.si",
             },
           })
         );
         return;
       }
 
-      /* Fallback aman: teruskan ke engine persis seperti sebelum patch. */
-      await samehadakuController.proxy(req, res, next);
+      res.status(404).json(setPayload(res, { message: "Server tidak ditemukan" }));
     } catch (err) {
       next(err);
     }
   },
 
-  async proxy(req: Request, res: Response, next: NextFunction) {
-    try {
-      const target = new URL(`/samehadaku${req.path}`, apiBaseUrl);
-      for (const [key, value] of Object.entries(req.query)) {
-        if (Array.isArray(value)) value.forEach((v) => target.searchParams.append(key, String(v)));
-        else if (value != null) target.searchParams.set(key, String(value));
-      }
-
-      const body = await readRawBody(req);
-      const upstream = await fetch(target, {
-        method: req.method,
-        headers: {
-          Accept: "application/json",
-          "User-Agent": userAgent,
-          ...(body && req.headers["content-type"] ? { "Content-Type": String(req.headers["content-type"]) } : {}),
-        },
-        ...(body ? { body } : {}),
-      });
-
-      const text = await upstream.text();
-      const contentType = upstream.headers.get("content-type") || "";
-
-      res.status(upstream.status);
-      if (contentType.includes("application/json")) {
-        res.json(text ? JSON.parse(text) : null);
-      } else {
-        res.type(contentType || "text/plain").send(text);
-      }
-    } catch (err) {
-      next(err);
-    }
-  },
 };
 
 export default samehadakuController;

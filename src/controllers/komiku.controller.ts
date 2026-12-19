@@ -6,6 +6,8 @@
 
 import type { Request, Response, NextFunction } from "express";
 import komikuScraper from "@scrapers/komiku.scraper.js";
+import komikcastScraper from "@scrapers/komikcast.scraper.js";
+import komikstationScraper from "@scrapers/komikstation.scraper.js";
 import setPayload from "@helpers/setPayload.js";
 
 const komikuController = {
@@ -43,8 +45,14 @@ const komikuController = {
     try {
       const q = String(req.query.q ?? "").trim();
       if (!q) throw new Error("Query ?q= wajib diisi");
-      const mangaList = await komikuScraper.search(q);
-      res.json(setPayload(res, { data: { mangaList } }));
+      try {
+        const mangaList = await komikuScraper.search(q);
+        res.json(setPayload(res, { data: { mangaList, source: "komiku" } }));
+      } catch {
+        // Komiku kena CF dari IP ini: fallback Komikcast (Indo).
+        const mangaList = await komikcastScraper.search(q);
+        res.json(setPayload(res, { data: { mangaList, source: "komikcast" } }));
+      }
     } catch (error) {
       next(error);
     }
@@ -54,8 +62,18 @@ const komikuController = {
     try {
       const mangaId = req.params.mangaId;
       if (!mangaId) throw new Error("mangaId wajib ada");
-      const details = await komikuScraper.getMangaDetails(mangaId);
-      res.json(setPayload(res, { data: { details } }));
+      try {
+        const details = await komikuScraper.getMangaDetails(mangaId);
+        res.json(setPayload(res, { data: { details, source: "komiku" } }));
+      } catch {
+        try {
+          const details = await komikcastScraper.getMangaDetails(mangaId);
+          res.json(setPayload(res, { data: { details, source: "komikcast" } }));
+        } catch {
+          const details = await komikstationScraper.getMangaDetails(mangaId);
+          res.json(setPayload(res, { data: { details, source: "komikstation" } }));
+        }
+      }
     } catch (error) {
       next(error);
     }
@@ -65,8 +83,23 @@ const komikuController = {
     try {
       const chapterSlug = String(req.params.chapterSlug ?? "").trim();
       if (!chapterSlug) throw new Error("chapterSlug wajib diisi");
-      const details = await komikuScraper.getChapterImages(chapterSlug);
-      res.json(setPayload(res, { data: { details } }));
+      try {
+        const details = await komikuScraper.getChapterImages(chapterSlug);
+        res.json(setPayload(res, { data: { details, source: "komiku" } }));
+      } catch {
+        const m = chapterSlug.match(/^(.+)-chapter-([\d.-]+)$/);
+        if (!m) throw new Error("chapterSlug tidak dikenal");
+        try {
+          const details = await komikcastScraper.getChapterImages(
+            m[1]!,
+            Number(m[2]!.replace("-", "."))
+          );
+          res.json(setPayload(res, { data: { details, source: "komikcast" } }));
+        } catch {
+          const details = await komikstationScraper.getChapterImages(chapterSlug);
+          res.json(setPayload(res, { data: { details, source: "komikstation" } }));
+        }
+      }
     } catch (error) {
       next(error);
     }

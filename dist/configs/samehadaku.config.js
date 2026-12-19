@@ -1,10 +1,8 @@
 const samehadakuConfig = {
-    /* Situs sumber Samehadaku yang diminta bos (mirror .li).
-       Parser Samehadaku yang lengkap saat ini berjalan sebagai engine
-       bellonime (service internal), lihat apiBaseUrl di bawah. */
+    /* Native scraping, tanpa engine lokal: .li utama (parser terbukti),
+       mirror v1.samehadaku.si fallback (v2.samehadaku.how redirect ke v1,
+       terverifikasi 2026-12-19). */
     baseUrl: "https://samehadaku.li",
-    /* Engine data Samehadaku (bellonime-api) yang ditampung wajik.
-       Ganti lewat env SAMEHADAKU_API_BASE_URL bila engine pindah. */
-    apiBaseUrl: process.env.SAMEHADAKU_API_BASE_URL || "http://127.0.0.1:3002",
+    mirrorUrl: "https://v1.samehadaku.si",
 };
 export default samehadakuConfig;

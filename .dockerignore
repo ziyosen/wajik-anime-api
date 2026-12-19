@@ -1,13 +1,7 @@
 node_modules
-npm-debug.log
-yarn-debug.log
-*.log
+dist
 .git
-.gitignore
-.dockerignore
-.vscode
-.idea
-.DS_Store
+.env
+test
+docs
 *.md
-*.test.js
-*.spec.js

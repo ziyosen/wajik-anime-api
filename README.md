@@ -90,3 +90,20 @@ npm start
   },
 }
 ```
+
+## Deploy Railway (service terpisah, 2026-12-19)
+
+Service `anime-api` di project Railway yang sama dengan Zona Cinema,
+tetapi service/domain/env sendiri — Zona tidak disentuh. Build dari
+`Dockerfile` (`npm ci`), healthcheck `/health`, port dari env `PORT`.
+CORS dibatasi `*.xinquins.de5.net` + localhost (tambah lewat env
+`CORS_ORIGINS`). `sourceUrl: false`: URL halaman sumber tidak bocor.
+
+Sumber: Samehadaku native (samehadaku.li + mirror v1.samehadaku.si,
+tanpa engine lokal), Anoboy, Oploverz backapi (katalog; streamUrl
+upstream kosong per 2026-12-19, play fallback Samehadaku/Anoboy),
+Anichin (fallback anichin.com.co -> anichin.moe -> v1.anichin.space
+`__data.json`), Animekiid, Otakudesu/Kuramanime (403 CF dari sebagian
+IP, lihat `/sumber/status`), Komiku + Komikindo (403 CF dari sebagian
+IP) dengan fallback Komikcast (komik bahasa Indonesia, chapter/gambar
+terverifikasi) di `/komikcast` dan otomatis di `/komiku/*`.

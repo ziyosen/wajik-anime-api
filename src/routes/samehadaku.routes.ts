@@ -5,11 +5,9 @@ import samehadakuController from "@controllers/samehadaku.controller.js";
 const samehadakuRouter = Router();
 
 samehadakuRouter.get("/", samehadakuController.getRoot);
-/* Route native samehadaku.li (riset 2026-10-08):
-   Search, daftar ongoing/completed/popular/movies, genre, dan detail
-   anime dibaca langsung dari samehadaku.li karena parser engine lama
-   membalas 404 untuk halaman-halaman itu. Route lain masih diteruskan
-   ke engine bellonime sampai parser episodenya selesai diporting. */
+/* Semua route native: samehadaku.li utama, mirror v1.samehadaku.si fallback. Tanpa engine lokal. */
+samehadakuRouter.get("/home", serverCache(10), samehadakuController.homeNative);
+samehadakuRouter.get("/anime", serverCache(10), samehadakuController.homeNative);
 samehadakuRouter.get("/search", serverCache(10), samehadakuController.searchNative);
 samehadakuRouter.get("/ongoing", serverCache(10), samehadakuController.ongoingNative);
 samehadakuRouter.get("/completed", serverCache(10), samehadakuController.completedNative);
@@ -22,12 +20,7 @@ samehadakuRouter.get("/schedule", serverCache(10), samehadakuController.schedule
 samehadakuRouter.get("/batch", serverCache(10), samehadakuController.batchesNative);
 samehadakuRouter.get("/batch/:batchId", serverCache(10), samehadakuController.batchDetailsNative);
 samehadakuRouter.get("/episode/:episodeId", serverCache(10), samehadakuController.episodeNative);
-/* Server native v2 (patch parser v2, 3 Des 2026): /server/:serverId
-   di-resolve dari tombol [data-embed] v2; bila v2 gagal, handler
-   jatuh ke proxy engine (fallback aman). Daftar di atas proxy. */
+/* Server native dari tombol [data-embed] mirror v1; tidak ketemu = 404. */
 samehadakuRouter.get("/server/:serverId", serverCache(10), samehadakuController.serverNative);
-/* Sisa sub-route yang masih memakai engine (home, anime list, recent,
-   schedule, batch, episode/:id, ...). */
-samehadakuRouter.use(serverCache(5), samehadakuController.proxy);
 
 export default samehadakuRouter;

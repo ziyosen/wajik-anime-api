@@ -15,20 +15,80 @@ import anichinConfig from "../configs/anichin.config.js";
 import anichinParser from "../parsers/anichin.parser.js";
 import { resolveOkru } from "../helpers/resolveOkru.js";
 import { resolveDailymotion } from "../helpers/resolveDailymotion.js";
-const { baseUrl } = anichinConfig;
+const { baseUrl, mirrors, dataUrl } = anichinConfig;
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/* Fallback antar-mirror: .com.co -> .moe (pola slug sama untuk
+   search/episode; series .moe redirect ke home = dianggap gagal). */
 async function fetchHTML(pathname) {
-    const url = new URL(pathname, baseUrl);
-    const r = await fetch(url, {
+    let lastError = null;
+    for (const mirror of mirrors) {
+        try {
+            const url = new URL(pathname, mirror);
+            const r = await fetch(url, {
+                headers: { "User-Agent": UA },
+                signal: AbortSignal.timeout(30000),
+            });
+            if (!r.ok)
+                throw new Error(`Anichin HTTP ${r.status} untuk ${url}`);
+            if (pathname.startsWith("/series/") && new URL(r.url).pathname === "/")
+                throw new Error("Anichin mirror redirect ke home");
+            const html = await r.text();
+            if (!html.trim())
+                throw new Error(`Anichin halaman kosong untuk ${url}`);
+            return html;
+        }
+        catch (err) {
+            lastError = err;
+        }
+    }
+    throw lastError ?? new Error("Anichin semua mirror gagal");
+}
+/* Detail series fallback v1.anichin.space __data.json (SvelteKit
+   devalue: array datar, nilai objek = indeks ke array yang sama). */
+async function fetchSeriesFromSpace(slug) {
+    const r = await fetch(`${dataUrl}/series/${slug}/__data.json`, {
         headers: { "User-Agent": UA },
         signal: AbortSignal.timeout(30000),
     });
     if (!r.ok)
-        throw new Error(`Anichin HTTP ${r.status} untuk ${url}`);
-    const html = await r.text();
-    if (!html.trim())
-        throw new Error(`Anichin halaman kosong untuk ${url}`);
-    return html;
+        throw new Error(`Anichin space HTTP ${r.status}`);
+    const payload = await r.json();
+    const data = payload?.nodes?.[1]?.data ?? [];
+    const resolve = (v, depth = 0) => {
+        if (depth > 8 || typeof v !== "number")
+            return v;
+        if (v < 0)
+            return null;
+        const item = data[v];
+        if (Array.isArray(item))
+            return item.map((x) => resolve(x, depth + 1));
+        if (item && typeof item === "object")
+            return Object.fromEntries(Object.entries(item).map(([k, x]) => [k, resolve(x, depth + 1)]));
+        return item;
+    };
+    const anime = resolve(data[0])?.anime;
+    if (!anime?.title)
+        throw new Error("Anichin space: series tidak ketemu");
+    const episodes = (Array.isArray(anime.all_episodes) ? anime.all_episodes : [])
+        .map((ep) => ({
+        episode: Number(ep.episode) || 0,
+        url: `${baseUrl}/${slug}-episode-${String(ep.episode).padStart(2, "0")}-subtitle-indonesia/`,
+        label: String(ep.title || `Episode ${ep.episode}`),
+    }))
+        .filter((ep) => ep.episode > 0)
+        .sort((a, b) => a.episode - b.episode);
+    return {
+        title: String(anime.title),
+        slug,
+        status: anime.status ? String(anime.status) : null,
+        poster: anime.thumbnail ? String(anime.thumbnail) : null,
+        synopsis: anime.description
+            ? String(anime.description).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 2000)
+            : null,
+        genres: Array.isArray(anime.genres) ? anime.genres.map(String) : [],
+        totalEpisodes: episodes.length ? episodes[episodes.length - 1].episode : 0,
+        episodes,
+    };
 }
 /** Ambil iframe embed dari sebuah URL halaman (episode / server). */
 function extractIframes(html) {
@@ -89,8 +149,16 @@ const anichinScraper = {
     },
     /** GET /series/<slug>/ — semua episode dalam satu halaman. */
     async getSeriesDetails(slug) {
-        const html = await fetchHTML(`/series/${slug}/`);
-        return anichinParser.parseAnimeDetails(html, slug);
+        try {
+            const html = await fetchHTML(`/series/${slug}/`);
+            const details = anichinParser.parseAnimeDetails(html, slug);
+            if (details.episodes.length)
+                return details;
+            throw new Error("Anichin series kosong di mirror WP");
+        }
+        catch {
+            return fetchSeriesFromSpace(slug);
+        }
     },
     /**
      * GET /<slug>-episode-<NN>-subtitle-indonesia/ + resolve stream.

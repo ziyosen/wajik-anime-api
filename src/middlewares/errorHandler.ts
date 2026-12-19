@@ -43,6 +43,14 @@ export default function errorHandler(
     return;
   }
 
+  const upstream = String(err?.message || "").match(/HTTP (\d{3})/);
+  if (upstream && Number(upstream[1]) < 500) {
+    res.status(Number(upstream[1])).json(
+      setPayload(res, { message: "Sumber menolak/tidak menemukan permintaan" })
+    );
+    return;
+  }
+
   if (typeof err.status === "number" && err.status < 500) {
     res.status(err.status).json(setPayload(res, { message: err.message }));
 

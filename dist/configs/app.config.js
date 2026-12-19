@@ -17,6 +17,6 @@ const appConfig = {
      *    {...props}
      *  }
      */
-    sourceUrl: true,
+    sourceUrl: false,
 };
 export default appConfig;

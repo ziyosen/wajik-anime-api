@@ -11,13 +11,37 @@ import samehadakuRouter from "./routes/samehadaku.routes.js";
 import animekiidRouter from "./routes/animekiid.routes.js";
 import kuramanimeRouter from "./routes/kuramanime.routes.js";
 import catalogRouter from "./routes/catalog.routes.js";
-import zonaRouter from "./routes/zona.routes.js";
+import komikindoRouter from "./routes/komikindo.routes.js";
+import komikcastRouter from "./routes/komikcast.routes.js";
 import setPayload from "./helpers/setPayload.js";
 import { probeSources } from "./helpers/sourceStatus.js";
 import cors from "cors";
 const { PORT } = appConfig;
 const app = express();
-app.use(cors());
+/* CORS dibatasi: domain Bos (*.xinquins.de5.net) + localhost dev,
+   bisa ditambah lewat env CORS_ORIGINS (pisah koma). Request tanpa
+   Origin (curl/server) tetap lewat. */
+const extraOrigins = (process.env.CORS_ORIGINS || "").split(",").map((v) => v.trim()).filter(Boolean);
+app.use(cors({
+    origin(origin, callback) {
+        if (!origin)
+            return callback(null, true);
+        let host = "";
+        try {
+            host = new URL(origin).hostname;
+        }
+        catch {
+            return callback(null, false);
+        }
+        const ok = extraOrigins.includes(origin) ||
+            host === "xinquins.de5.net" ||
+            host.endsWith(".xinquins.de5.net") ||
+            host === "localhost" ||
+            host === "127.0.0.1";
+        callback(null, ok);
+    },
+}));
+app.disable("x-powered-by");
 app.use(clientCache(1));
 app.get("/", (req, res) => {
     const routes = [
@@ -38,7 +62,7 @@ app.get("/", (req, res) => {
         {
             method: "GET",
             path: "/samehadaku",
-            description: "Samehadaku (engine bellonime ditampung wajik)",
+            description: "Samehadaku (native samehadaku.li + mirror v1.samehadaku.si)",
             pathParams: [],
             queryParams: [],
         },
@@ -93,15 +117,22 @@ app.get("/", (req, res) => {
         },
         {
             method: "GET",
-            path: "/zona",
-            description: "Proxy Zona Cinema (play/movie/search) — bypass blok CF ke IP Vercel",
+            path: "/komikindo",
+            description: "Komikindo (baca komik, fallback Komikcast)",
             pathParams: [],
             queryParams: [],
         },
         {
             method: "GET",
-            path: "/anoboy",
-            description: "Anoboy",
+            path: "/komikcast",
+            description: "Komikcast (fallback komik bahasa Indonesia)",
+            pathParams: [],
+            queryParams: [],
+        },
+        {
+            method: "GET",
+            path: "/health",
+            description: "Healthcheck Railway",
             pathParams: [],
             queryParams: [],
         },
@@ -109,6 +140,9 @@ app.get("/", (req, res) => {
     res.json(setPayload(res, {
         data: { routes },
     }));
+});
+app.get("/health", (req, res) => {
+    res.json(setPayload(res, { message: "OK", data: { status: "ok" } }));
 });
 app.get("/sumber/status", async (req, res, next) => {
     try {
@@ -128,7 +162,11 @@ app.use("/kuramanime", kuramanimeRouter);
 app.use("/samehadaku", samehadakuRouter);
 app.use("/animekiid", animekiidRouter);
 app.use("/katalog", catalogRouter);
-app.use("/zona", zonaRouter);
+app.use("/komikindo", komikindoRouter);
+app.use("/komikcast", komikcastRouter);
+app.use((req, res) => {
+    res.status(404).json(setPayload(res, { message: "Route tidak ditemukan" }));
+});
 app.use(errorHandler);
 app.listen(PORT, () => {
     console.log(`server is running on http://localhost:${PORT}`);

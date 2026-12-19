@@ -6,6 +6,11 @@
 // lewat kanal resmi Anichin lalu ubah SATU nilai ini saja.
 const anichinConfig = {
     baseUrl: "https://anichin.com.co",
+    // Fallback antar-mirror (2026-12-19, semua 200 dari Keira):
+    // .com.co utama, .moe untuk search/episode pola slug sama,
+    // v1.anichin.space __data.json untuk detail series.
+    mirrors: ["https://anichin.com.co", "https://anichin.moe"],
+    dataUrl: "https://v1.anichin.space",
     // Halaman series menampilkan SEMUA episode sekaligus (Tales of
     // Herding Gods: 82 episode dalam satu halaman) — tidak ada
     // pagination seperti Anoboy.

@@ -5,6 +5,7 @@ import komikuConfig from "../configs/komiku.config.js";
 import otakudesuConfig from "../configs/otakudesu.config.js";
 import kuramanimeConfig from "../configs/kuramanime.config.js";
 import samehadakuConfig from "../configs/samehadaku.config.js";
+import komikindoConfig from "../configs/komikindo.config.js";
 import { userAgent } from "./getHTML.js";
 const PROBE_TIMEOUT_MS = 10_000;
 async function probe(source, url) {
@@ -18,7 +19,6 @@ async function probe(source, url) {
         const blocked = response.status === 403 || /just a moment/i.test(text);
         return {
             source,
-            url,
             reachable: response.status >= 200 && response.status < 400 && !blocked,
             blocked,
             status: response.status,
@@ -29,7 +29,6 @@ async function probe(source, url) {
     catch (err) {
         return {
             source,
-            url,
             reachable: false,
             blocked: false,
             status: null,
@@ -46,10 +45,15 @@ export async function probeSources() {
         probe("otakudesu", otakudesuConfig.baseUrl),
         probe("kuramanime", kuramanimeConfig.baseUrl),
         probe("samehadaku", samehadakuConfig.baseUrl),
-        probe("samehadaku-engine", `${samehadakuConfig.apiBaseUrl}/samehadaku/home`),
+        probe("samehadaku-v1", samehadakuConfig.mirrorUrl || "https://v1.samehadaku.si"),
         probe("animekiid", "https://animekiid.com"),
         probe("oploverz-backapi", `${oploverzBackapiConfig.baseUrl}/api/series?q=one%20piece`),
         probe("anichin", anichinConfig.baseUrl),
+        probe("anichin-moe", "https://anichin.moe"),
+        probe("anichin-space", "https://v1.anichin.space"),
+        probe("komikindo", komikindoConfig.baseUrl),
+        probe("komikcast", "https://komikcast.app"),
+        probe("komikstation", "https://komikstation.org"),
         probe("komiku", komikuConfig.baseUrl),
     ]);
 }

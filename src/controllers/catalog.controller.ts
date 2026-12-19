@@ -5,11 +5,12 @@ import samehadakuConfig from "@configs/samehadaku.config.js";
 import setPayload from "@helpers/setPayload.js";
 import getHTML, { userAgent } from "@helpers/getHTML.js";
 
-const { baseUrl, apiBaseUrl } = samehadakuConfig;
+const { baseUrl } = samehadakuConfig;
+const V1_URL = samehadakuConfig.mirrorUrl || "https://v1.samehadaku.si";
 const PER_PAGE = 20;
 
 interface ICatalogSourceRef {
-  source: "samehadaku-li" | "samehadaku-v2";
+  source: "samehadaku-li" | "samehadaku-v1";
   animeId: string;
   href: string;
   samehadakuUrl: string;
@@ -288,32 +289,33 @@ async function fetchLiArchive(kind: "ongoing" | "completed", page: number): Prom
     .filter((card) => card.animeId);
 }
 
-async function fetchEngineJson(pathname: string): Promise<any | null> {
+/* Sisi kedua katalog: scrape native mirror v1 (tanpa engine lokal). */
+async function fetchV1Cards(pathname: string): Promise<ISourceCard[]> {
   try {
-    const response = await fetch(new URL(pathname, apiBaseUrl), {
-      headers: { Accept: "application/json", "User-Agent": userAgent },
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) return null;
-    return await response.json();
+    const html = await getHTML(V1_URL, pathname);
+    const root = parse(html) as unknown as HTMLElement;
+    const seen = new Set<string>();
+    return root
+      .querySelectorAll(".animepost")
+      .map((card) => {
+        const anchor = card.querySelector("a[href*='/anime/']") || card.querySelector("a");
+        const sourceUrl = anchor?.getAttribute("href") || "";
+        const animeId = slugFromAnimeUrl(sourceUrl).replace(/-episode-\d+.*$/i, "");
+        return {
+          title: textOf(card.querySelector("h2")) || titleFromSlug(animeId),
+          poster: realImageUrl(card.querySelector("img")),
+          type: textOf(card.querySelector(".content-thumb .type")),
+          score: textOf(card.querySelector(".score")).replace("★", "").trim(),
+          status: textOf(card.querySelector(".data .type")),
+          animeId,
+          samehadakuUrl: sourceUrl,
+          genreList: [],
+        };
+      })
+      .filter((card) => card.animeId && !seen.has(card.animeId) && seen.add(card.animeId));
   } catch {
-    return null;
+    return [];
   }
-}
-
-async function fetchV2AllCards(): Promise<ISourceCard[]> {
-  const payload = await fetchEngineJson("/samehadaku/anime");
-  const groups = payload?.data?.list;
-  if (!Array.isArray(groups)) return [];
-
-  return groups.flatMap((group: any) =>
-    (Array.isArray(group?.animeList) ? group.animeList : []).map((item: any) => ({
-      title: cleanTitle(item.title || titleFromSlug(item.animeId || "")),
-      animeId: String(item.animeId || ""),
-      samehadakuUrl: String(item.samehadakuUrl || ""),
-      genreList: [],
-    }))
-  ).filter((card: ISourceCard) => card.animeId && card.title);
 }
 
 function toCatalogItem(card: ISourceCard, source: ICatalogSourceRef["source"], priority: number): ICatalogItem {
@@ -350,7 +352,7 @@ function mergeCatalog(primary: ISourceCard[], secondary: ISourceCard[], includeS
   });
 
   secondary.forEach((card) => {
-    const item = toCatalogItem(card, "samehadaku-v2", 2);
+    const item = toCatalogItem(card, "samehadaku-v1", 2);
     const existing = byKey.get(item.key);
     if (!existing) {
       if (includeSecondaryOnly) byKey.set(item.key, item);
@@ -379,7 +381,7 @@ const catalogController = {
     try {
       res.json(
         setPayload(res, {
-          message: "Katalog gabungan Samehadaku (.li + v2/Bellonime). Judul sama ditampilkan sekali; season/part berbeda tidak dilebur.",
+          message: "Katalog gabungan Samehadaku (.li + v1.samehadaku.si). Judul sama ditampilkan sekali; season/part berbeda tidak dilebur.",
           data: {
             routes: [
               { method: "GET", path: "/katalog/terbaru", description: "Terbaru gabungan", pathParams: [], queryParams: [] },
@@ -398,7 +400,7 @@ const catalogController = {
   async latest(req: Request, res: Response, next: NextFunction) {
     try {
       const page = pageFromRequest(req);
-      const [liCards, v2Cards] = await Promise.all([fetchLiLatest(page), fetchV2AllCards()]);
+      const [liCards, v2Cards] = await Promise.all([fetchLiLatest(page), fetchV1Cards("/")]);
       const animeList = mergeCatalog(liCards, v2Cards);
       res.json(setPayload(res, { data: { animeList }, pagination: makePagination(page, liCards.length === PER_PAGE) }));
     } catch (err) {
@@ -415,9 +417,10 @@ const catalogController = {
         return;
       }
 
-      const queryKey = canonicalTitleKey(q).baseTitle;
-      const [liCards, allV2] = await Promise.all([fetchLiSearch(q, page), fetchV2AllCards()]);
-      const v2Cards = allV2.filter((card) => canonicalTitleKey(card.title).baseTitle.includes(queryKey));
+      const [liCards, v2Cards] = await Promise.all([
+        fetchLiSearch(q, page),
+        fetchV1Cards(`/?s=${encodeURIComponent(q)}`),
+      ]);
       const animeList = mergeCatalog(liCards, v2Cards, true);
       res.json(setPayload(res, { data: { animeList }, pagination: makePagination(page, liCards.length === PER_PAGE) }));
     } catch (err) {
@@ -428,7 +431,7 @@ const catalogController = {
   async ongoing(req: Request, res: Response, next: NextFunction) {
     try {
       const page = pageFromRequest(req);
-      const [liCards, v2Cards] = await Promise.all([fetchLiArchive("ongoing", page), fetchV2AllCards()]);
+      const [liCards, v2Cards] = await Promise.all([fetchLiArchive("ongoing", page), fetchV1Cards("/")]);
       const animeList = mergeCatalog(liCards, v2Cards);
       res.json(setPayload(res, { data: { animeList }, pagination: makePagination(page, liCards.length >= 20) }));
     } catch (err) {
@@ -439,7 +442,7 @@ const catalogController = {
   async completed(req: Request, res: Response, next: NextFunction) {
     try {
       const page = pageFromRequest(req);
-      const [liCards, v2Cards] = await Promise.all([fetchLiArchive("completed", page), fetchV2AllCards()]);
+      const [liCards, v2Cards] = await Promise.all([fetchLiArchive("completed", page), fetchV1Cards("/")]);
       const animeList = mergeCatalog(liCards, v2Cards);
       res.json(setPayload(res, { data: { animeList }, pagination: makePagination(page, liCards.length >= 20) }));
     } catch (err) {

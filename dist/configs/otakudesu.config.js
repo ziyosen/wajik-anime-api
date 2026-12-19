@@ -1,6 +1,6 @@
 const otakudesuConfig = {
-    // Domain aktif (dicek 29 Nov 2026): otakudesu.blog 200 / otakudesu.cam 200,
-    // otakudesu.lol mati, otakudesuku.net 404 (Muse: pakai .blog).
+    // 2026-12-19 dari Keira: otakudesu.blog redirect otakudesu.show, 403 CF.
+    // Belum tentu mati dari Railway; status jujur di /sumber/status.
     baseUrl: "https://otakudesu.blog/",
 };
 export default otakudesuConfig;

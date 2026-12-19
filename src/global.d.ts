@@ -6,6 +6,7 @@ interface IAppConfig {
 interface IAnimeConfig {
   baseUrl: string;
   apiBaseUrl?: string;
+  mirrorUrl?: string;
 }
 
 interface IPagination {

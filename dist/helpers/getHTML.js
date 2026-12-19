@@ -20,6 +20,9 @@ function bodyToString(body) {
 }
 export default async function getHTML(baseUrl, pathname, ref, sanitize = false) {
     const url = new URL(pathname, baseUrl);
+    // SSRF guard: pathname dari user tidak boleh pindah host.
+    if (url.origin !== new URL(baseUrl).origin)
+        errorinCuy(400, "Path tidak valid");
     const referer = ref
         ? ref.startsWith("http")
             ? ref
@@ -108,10 +111,34 @@ export default async function getHTML(baseUrl, pathname, ref, sanitize = false) 
             if (err && typeof err.status === "number")
                 throw err;
             lastError = err;
+            // Error TLS got-scraping tidak sembuh di-retry; langsung fallback fetch.
+            if (/SSL|TLS|wrong version/i.test(String(err?.message || err)))
+                break;
             if (attempt < MAX_ATTEMPT) {
                 await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
             }
         }
     }
-    throw lastError ?? new Error("Gagal mengambil HTML dari sumber");
+    /* got-scraping bisa gagal TLS di sebagian egress (terbukti di
+       jaringan Keira 2026-12-19: wrong version number) padahal fetch
+       biasa tembus. Fallback terakhir: fetch polos + UA browser. */
+    try {
+        const response = await fetch(url, {
+            headers: { "User-Agent": userAgent, Referer: referer, Accept: "text/html,application/json" },
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        const html = await response.text();
+        if (response.status === 403 || /<title>Just a moment\.\.\.<\/title>/i.test(html))
+            errorinCuy(403, "Sumber memblokir permintaan (Cloudflare)");
+        if (!response.ok)
+            errorinCuy(response.status || 404);
+        if (!html.trim())
+            errorinCuy(404);
+        return html;
+    }
+    catch (err) {
+        if (err && typeof err.status === "number")
+            throw err;
+        throw lastError ?? err;
+    }
 }
