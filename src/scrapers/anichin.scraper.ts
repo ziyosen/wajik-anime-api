@@ -199,17 +199,38 @@ const anichinScraper = {
     order: string;
     page: number;
   }): Promise<{ animeList: IAnichinCard[]; hasNextPage: boolean; totalPages: number | null }> {
-    const q = new URLSearchParams({
-      page: String(opts.page),
-      status: opts.status ?? "",
-      type: opts.type ?? "",
-      order: opts.order,
-    });
-    const html = await fetchHTML(`/series/?${q}`);
-    const result = anichinParser.parseCatalogCards(html, opts.page);
-    if (!result.animeList.length && opts.page === 1)
-      throw new Error("Anichin katalog kosong (mirror berubah?)");
-    return result;
+    // Kemurnian donghua (2026-12-19): .com.co /series/ mengabaikan
+    // type dan katalognya campur anime Jepang. anichin.moe
+    // /anime/?type=Donghua (movie: type=Movie) terbukti murni.
+    const type = opts.type ?? "Donghua";
+    try {
+      const q = new URLSearchParams({
+        page: String(opts.page),
+        status: opts.status ?? "",
+        type,
+        order: opts.order,
+      });
+      const r = await fetch(`https://anichin.moe/anime/?${q}`, {
+        headers: { "User-Agent": UA },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!r.ok) throw new Error(`Anichin moe HTTP ${r.status}`);
+      const result = anichinParser.parseCatalogCards(await r.text(), opts.page);
+      if (result.animeList.length) return result;
+      throw new Error("Anichin moe katalog kosong");
+    } catch {
+      const q = new URLSearchParams({
+        page: String(opts.page),
+        status: opts.status ?? "",
+        type: opts.type ?? "",
+        order: opts.order,
+      });
+      const html = await fetchHTML(`/series/?${q}`);
+      const result = anichinParser.parseCatalogCards(html, opts.page);
+      if (!result.animeList.length && opts.page === 1)
+        throw new Error("Anichin katalog kosong (mirror berubah?)");
+      return result;
+    }
   },
 
   /** Home = 4 potongan katalog asli (slug series pasti cocok). */
@@ -238,12 +259,35 @@ const anichinScraper = {
 
   async getGenreAnimes(genreId: string, page: number) {
     const path = page > 1 ? `/genres/${genreId}/page/${page}/` : `/genres/${genreId}/`;
-    const html = await fetchHTML(path);
-    return anichinParser.parseCatalogCards(html, page);
+    // Halaman genre .moe murni donghua; .com.co campur anime JP.
+    try {
+      const r = await fetch(`https://anichin.moe${path}`, {
+        headers: { "User-Agent": UA },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!r.ok) throw new Error(`Anichin moe HTTP ${r.status}`);
+      const result = anichinParser.parseCatalogCards(await r.text(), page);
+      if (result.animeList.length) return result;
+      throw new Error("Anichin moe genre kosong");
+    } catch {
+      const html = await fetchHTML(path);
+      return anichinParser.parseCatalogCards(html, page);
+    }
   },
 
   /** Jadwal /jadwal/ (jalur /schedule/ 404 di sumber). */
   async getSchedule() {
+    // Jadwal .moe murni donghua; /jadwal/ .com.co campur anime JP.
+    try {
+      const r = await fetch("https://anichin.moe/schedule/", {
+        headers: { "User-Agent": UA },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!r.ok) throw new Error(`Anichin moe HTTP ${r.status}`);
+      const days = anichinParser.parseSchedule(await r.text());
+      if (days.some((d) => d.animeList.length)) return days;
+      throw new Error("Anichin moe jadwal kosong");
+    } catch { /* fallback di bawah */ }
     const html = await fetchHTML("/jadwal/");
     const days = anichinParser.parseSchedule(html);
     if (!days.length) throw new Error("Anichin jadwal kosong");

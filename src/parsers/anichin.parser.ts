@@ -266,7 +266,8 @@ function parseCards(html: string): IAnichinCard[] {
     // Batasi blok: kartu terakhir tidak boleh menelan sidebar.
     const block = m[1]?.slice(0, 2000);
     if (!block) continue;
-    const link = /href="https:\/\/anichin\.(?:com\.co|moe)\/series\/([^"/]+)\/"[^>]*(?:title="([^"]*)")?/.exec(block);
+    const link = /href="https:\/\/anichin\.(?:com\.co|moe)\/series\/([^"/]+)\/"[^>]*(?:title="([^"]*)")?/.exec(block)
+      ?? /href="\/([a-z0-9][a-z0-9-]*)\/"[^>]*title="([^"]*)"/.exec(block);
     if (!link?.[1]) continue;
     let slug = link[1];
     try {
@@ -281,8 +282,8 @@ function parseCards(html: string): IAnichinCard[] {
     if (!title) continue;
     seen.add(slug);
     const poster =
-      /<img[^>]*data-src="(https:\/\/[^"]+)"/.exec(block)?.[1] ??
-      /<img[^>]*src="(https:\/\/[^"]+)"/.exec(block)?.[1] ??
+      /<img[^>]*data-src="((?:https:\/\/[^"]+|\/[^"]+))"/.exec(block)?.[1] ??
+      /<img[^>]*src="((?:https:\/\/[^"]+|\/[^"]+))"/.exec(block)?.[1] ??
       null;
     const epx = /<span class="epx[^"]*"[^>]*>([^<]+)<\/span>/.exec(block)?.[1]?.trim();
     const epNum = epx?.match(/^Ep\s*(\d+(?:\.\d+)?)$/i)?.[1];
@@ -296,7 +297,7 @@ function parseCards(html: string): IAnichinCard[] {
     out.push({
       title,
       slug,
-      poster: poster ? decodeEntities(poster) : null,
+      poster: poster ? decodeEntities(poster.startsWith("/") ? "https://anichin.moe" + poster : poster) : null,
       status: epx === "Ongoing" || epx === "Completed" ? epx : null,
       type: /<div class="typez[^"]*">([^<]+)<\/div>/.exec(block)?.[1]?.trim() ?? null,
       episode: epNum ? Number(epNum) : null,
