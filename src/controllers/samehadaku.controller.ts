@@ -248,7 +248,32 @@ async function fetchV1ServersBySearch(
         if (overlap >= Math.min(2, wanted.size))
           candidates.set(pathname, Math.max(candidates.get(pathname) || 0, overlap));
       }
-      const best = [...candidates.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      let best = [...candidates.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (!best) {
+        /* Pencarian v1 sering hanya mengembalikan halaman series
+           (/anime/<slug>/), bukan episode. Ikuti series terbaik,
+           lalu cari tautan episode nomor yang sama di sana. */
+        const series = new Map<string, number>();
+        for (const a of root.querySelectorAll("a[href]") as unknown as HTMLElement[]) {
+          const href = a.getAttribute("href") || "";
+          let pathname = "";
+          try { pathname = new URL(href, SAMEHADAKU_V2_URL).pathname; } catch { continue; }
+          if (!/^\/anime\/[a-z0-9-]+\/?$/i.test(pathname)) continue;
+          const overlap = titleTokens(pathname).filter((t) => wanted.has(t)).length;
+          if (overlap >= Math.min(2, wanted.size))
+            series.set(pathname, Math.max(series.get(pathname) || 0, overlap));
+        }
+        const bestSeries = [...series.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+        if (bestSeries) {
+          const seriesRoot = parseEpisodeHtml(await getHTMLV2(bestSeries));
+          for (const a of seriesRoot.querySelectorAll("a[href]") as unknown as HTMLElement[]) {
+            const href = a.getAttribute("href") || "";
+            let pathname = "";
+            try { pathname = new URL(href, SAMEHADAKU_V2_URL).pathname; } catch { continue; }
+            if (epPattern.test(pathname)) { best = pathname; break; }
+          }
+        }
+      }
       if (!best) continue;
       const epHtml = await getHTMLV2(best);
       const epRoot = parseEpisodeHtml(epHtml);
