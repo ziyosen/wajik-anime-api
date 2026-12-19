@@ -636,14 +636,10 @@ async function mynimekuFallback(ref) {
         `${slug}-episode-${epPadded}-subtitle-indonesia`,
         ...(ep === 0 ? [`${slug}-episode-00-2-subtitle-indonesia`] : []),
     ]);
-    for (const episodeSlug of [...new Set(episodeSlugs)]) {
-        try {
-            const servers = await mynimekuEpisodeServers(episodeSlug);
-            if (servers.length)
-                return servers;
-        }
-        catch { /* slug tebakan 404: lanjut */ }
-    }
+    const guessed = await Promise.all([...new Set(episodeSlugs)].map((slug) => mynimekuEpisodeServers(slug).catch(() => [])));
+    const hit = guessed.find((servers) => servers.length);
+    if (hit)
+        return hit;
     /* Tebakan slug gagal: pencarian situs, cocokkan slug series. */
     try {
         const html = await fetchText(`https://www.mynimeku.com/search/${encodeURIComponent(ref.titleQuery).replace(/%20/g, "+")}/`, 10_000);
@@ -686,42 +682,87 @@ async function sakunimeFallback(ref) {
         url,
     }));
 }
-/* ---------- Oploverz.ch (mirror WP, sub Indo) ----------
- * Bos kasih oploverz.org + oploverz.ch 2026-12-19: .org hanya
- * landing, .ch situs episode WP pola slug Samehadaku, embed iframe
- * + select.mirror base64. Tougen Nikko ep0 ada di sini. Play
+/* ---------- Oploverz.ch + Oploverz.org (sub Indo) ----------
+ * Bos 2026-12-19: movie ambil dari oploverz.ch, oploverz.org,
+ * mynimeku.com saja. .ch situs episode WP pola slug Samehadaku,
+ * embed iframe + select.mirror base64. .org katalog /<slug>/,
+ * episode /anime/<slug>-episode-N-subtitle-indonesia/. Play
  * divalidasi sama seperti kandidat lain (bukan katalog saja). */
+function extractEmbedUrls(html) {
+    const root = parse(html);
+    const urls = [];
+    for (const f of root.querySelectorAll("iframe")) {
+        const u = (f.getAttribute("data-litespeed-src") || f.getAttribute("data-src") || f.getAttribute("src") || "").trim();
+        if (/^https?:\/\//i.test(u))
+            urls.push(u);
+    }
+    for (const o of root.querySelectorAll("option")) {
+        const v = (o.getAttribute("value") || "").trim();
+        if (!v || v.length < 20)
+            continue;
+        try {
+            const decoded = Buffer.from(v, "base64").toString("utf-8");
+            const m = decoded.match(/src=["']([^"']+)["']/i);
+            if (m && /^https?:\/\//i.test(m[1]))
+                urls.push(m[1].trim());
+        }
+        catch { /* bukan base64 */ }
+    }
+    return [...new Set(urls)];
+}
+function slugBases(ref) {
+    const titleSlug = slugifyTitle(ref.titleQuery);
+    const raw = [ref.baseSlug, titleSlug, `${titleSlug}-bd`, titleSlug.replace(/-bd$/, "")];
+    const variants = raw.flatMap((b) => [
+        b,
+        b.replace(/-movie(?=-|$)/, ""),
+        b.includes("-movie") ? b : b.replace(/^([a-z0-9]+(?:-[a-z0-9]+)*?)(-\d+)?$/, "$1-movie$2"),
+        b.replace(/^detective-/, "meitantei-"),
+        b.replace(/^meitantei-/, "detective-"),
+    ]);
+    return [...new Set(variants.filter(Boolean))];
+}
+async function firstEmbedPage(baseUrl, paths, minLength = 0) {
+    const uniquePaths = [...new Set(paths)];
+    const results = await Promise.all(uniquePaths.map(async (path) => {
+        try {
+            const html = await fetchText(`${baseUrl}${path}`, 10_000);
+            if (html.length < minLength)
+                return [];
+            return extractEmbedUrls(html).filter((u) => !u.includes(new URL(baseUrl).hostname));
+        }
+        catch {
+            return [];
+        }
+    }));
+    return results.find((urls) => urls.length) || [];
+}
 async function oploverzChFallback(ref) {
     const ep = ref.episode ?? 1;
-    const titleSlug = slugifyTitle(ref.titleQuery);
-    const bases = [...new Set([ref.baseSlug, titleSlug, `${titleSlug}-bd`, titleSlug.replace(/-bd$/, "")].filter(Boolean))];
-    const paths = bases.flatMap((b) => [
+    const paths = slugBases(ref).flatMap((b) => [
         `/${b}-episode-${ep}-subtitle-indonesia/`,
         ...(ref.isMovie ? [`/${b}-subtitle-indonesia/`, `/${b}-movie-subtitle-indonesia/`] : []),
     ]);
-    for (const path of [...new Set(paths)]) {
-        try {
-            const html = await fetchText(`https://oploverz.ch${path}`, 10_000);
-            const root = parse(html);
-            const urls = [];
-            for (const f of root.querySelectorAll("iframe")) {
-                const u = (f.getAttribute("data-litespeed-src") || f.getAttribute("data-src") || f.getAttribute("src") || "").trim();
-                if (/^https?:\/\//i.test(u))
-                    urls.push(u);
-            }
-            for (const o of root.querySelectorAll("option")) {
-                const v = (o.getAttribute("value") || "").trim();
-                if (!v || v.length < 20)
-                    continue;
-                try {
-                    const decoded = Buffer.from(v, "base64").toString("utf-8");
-                    const m = decoded.match(/src=["']([^"']+)["']/i);
-                    if (m && /^https?:\/\//i.test(m[1]))
-                        urls.push(m[1].trim());
-                }
-                catch { /* bukan base64 */ }
-            }
-            const unique = [...new Set(urls)];
+    const direct = await firstEmbedPage("https://oploverz.ch", paths);
+    if (direct.length) {
+        return direct.slice(0, 4).map((url, i) => ({
+            label: `Oploverz • Video${direct.length > 1 ? ` ${i + 1}` : ""}`,
+            url,
+        }));
+    }
+    /* Tebakan slug gagal: pencarian WP .ch, cocokkan tautan episode. */
+    try {
+        const html = await fetchText(`https://oploverz.ch/?s=${encodeURIComponent(ref.titleQuery)}`, 10_000);
+        const slugs = [...new Set([...html.matchAll(/oploverz\.ch\/([a-z0-9-]+)\//gi)].map((m) => m[1]))].filter((s) => !/^(page|series|az-list|wp-|category|tag)$/.test(s));
+        const candidates = slugs.map((slug) => ({
+            title: slug.replace(/-episode-\d+.*$/, "").replace(/-/g, " "),
+            slug: slug.replace(/-episode-\d+.*$/, "").replace(/-subtitle-indonesia$/, ""),
+            full: slug,
+        }));
+        const found = pickBest(ref, candidates);
+        if (found) {
+            const page = await fetchText(`https://oploverz.ch/${found.full}/`, 10_000);
+            const unique = extractEmbedUrls(page);
             if (unique.length) {
                 return unique.slice(0, 4).map((url, i) => ({
                     label: `Oploverz • Video${unique.length > 1 ? ` ${i + 1}` : ""}`,
@@ -729,26 +770,71 @@ async function oploverzChFallback(ref) {
                 }));
             }
         }
-        catch { /* slug 404: lanjut */ }
     }
+    catch { /* pencarian gagal */ }
     return [];
+}
+async function oploverzOrgFallback(ref) {
+    const ep = ref.episode ?? 1;
+    const episodePaths = slugBases(ref).flatMap((b) => [
+        `/anime/${b}-episode-${ep}-subtitle-indonesia/`,
+        ...(ref.isMovie ? [`/anime/${b}-subtitle-indonesia/`, `/anime/${b}-movie-subtitle-indonesia/`] : []),
+    ]);
+    const direct = await firstEmbedPage("https://oploverz.org", episodePaths, 30_000);
+    if (direct.length) {
+        return direct.slice(0, 4).map((url, i) => ({
+            label: `Oploverz • Video${direct.length > 1 ? ` ${i + 1}` : ""}`,
+            url,
+        }));
+    }
+    /* Lewat halaman series: /<slug>/ memuat tautan /anime/...episode... */
+    const seriesResults = await Promise.all(slugBases(ref).slice(0, 4).map(async (base) => {
+        try {
+            const html = await fetchText(`https://oploverz.org/${base}/`, 8_000);
+            if (html.length < 30_000)
+                return [];
+            const links = [...new Set([...html.matchAll(/href=["'](\/anime\/[a-z0-9-]+)["']/gi)].map((m) => m[1]))];
+            const target = links.find((h) => new RegExp(`-episode-0*${ep}-`).test(h)) ||
+                (ref.isMovie ? links[0] : undefined);
+            if (!target)
+                return [];
+            const page = await fetchText(`https://oploverz.org${target}`, 8_000);
+            return extractEmbedUrls(page).filter((u) => !/oploverz\.org/.test(u));
+        }
+        catch {
+            return [];
+        }
+    }));
+    const found = seriesResults.find((urls) => urls.length) || [];
+    return found.slice(0, 4).map((url, i) => ({
+        label: `Oploverz • Video${found.length > 1 ? ` ${i + 1}` : ""}`,
+        url,
+    }));
 }
 /* ---------- orkestrasi + cache/singleflight ---------- */
 const fallbackCache = new Map();
 const fallbackInflight = new Map();
-export async function findFallbackServers(episodeId, title, excludeUrls) {
-    const cached = fallbackCache.get(episodeId);
+export async function findFallbackServers(episodeId, title, excludeUrls, opts = {}) {
+    /* Movie (perintah Bos 2026-12-19): sumber utama/fallback hanya
+     * mynimeku.com + oploverz.ch + oploverz.org. Anikuya sub Inggris
+     * tidak ikut mode movie. */
+    const cacheKey = opts.movie ? `movie:${episodeId}` : episodeId;
+    const cached = fallbackCache.get(cacheKey);
     if (cached && cached.expires > Date.now()) {
         return cached.servers.filter((s) => !excludeUrls.has(s.url));
     }
-    const inflight = fallbackInflight.get(episodeId);
+    const inflight = fallbackInflight.get(cacheKey);
     if (inflight) {
         const servers = await inflight;
         return servers.filter((s) => !excludeUrls.has(s.url));
     }
     const work = (async () => {
         const ref = parseEpisodeRef(episodeId, title);
-        const sources = [mynimekuFallback, anoboyFallback, otakudesuFallback, sakunimeFallback, oploverzChFallback, animekiidFallback, anichinFallback, oploverzFallback, anikuyaFallback];
+        if (opts.movie)
+            ref.isMovie = true;
+        const sources = opts.movie
+            ? [mynimekuFallback, oploverzChFallback, oploverzOrgFallback]
+            : [mynimekuFallback, anoboyFallback, otakudesuFallback, sakunimeFallback, oploverzChFallback, oploverzOrgFallback, animekiidFallback, anichinFallback, oploverzFallback, anikuyaFallback];
         const settled = await Promise.allSettled(sources.map((fn) => withTimeout(fn(ref), SOURCE_BUDGET_MS)));
         const candidates = [];
         const seen = new Set();
@@ -776,18 +862,18 @@ export async function findFallbackServers(episodeId, title, excludeUrls) {
                 (statuses.get(b.url) === "alive" ? 0 : 1));
         if (fallbackCache.size > 200)
             fallbackCache.clear();
-        fallbackCache.set(episodeId, {
+        fallbackCache.set(cacheKey, {
             servers: usable,
             expires: Date.now() + (usable.length ? FALLBACK_TTL_MS : FALLBACK_NEGATIVE_TTL_MS),
         });
         return usable;
     })();
-    fallbackInflight.set(episodeId, work);
+    fallbackInflight.set(cacheKey, work);
     try {
         const servers = await work;
         return servers.filter((s) => !excludeUrls.has(s.url));
     }
     finally {
-        fallbackInflight.delete(episodeId);
+        fallbackInflight.delete(cacheKey);
     }
 }

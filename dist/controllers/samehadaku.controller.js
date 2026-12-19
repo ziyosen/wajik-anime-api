@@ -976,6 +976,13 @@ const samehadakuController = {
                 return;
             }
             const pathname = `/${episodeId}/`;
+            /* Movie (Bos 2026-12-19): sumber utama/fallback hanya
+             * mynimeku.com + oploverz.ch + oploverz.org. UI mengirim
+             * ?movie=1 dari detail bertipe Movie; heuristik slug/judul
+             * jadi cadangan untuk tautan langsung. */
+            const movieHint = String(req.query.movie || "") === "1" ||
+                /movie/i.test(episodeId) ||
+                !/-episode-\d+/i.test(episodeId);
             let html = "";
             let activeBase = baseUrl;
             try {
@@ -987,9 +994,42 @@ const samehadakuController = {
             /* Fallback mirror v1: episode banyak judul tidak ada di .li (boruto
                dst) dan hanya ada di v2. Kalau .li gagal, coba v2 langsung. */
             if (!html) {
-                html = await getHTMLV2(pathname);
-                activeBase = SAMEHADAKU_V2_URL;
+                try {
+                    html = await getHTMLV2(pathname);
+                    activeBase = SAMEHADAKU_V2_URL;
+                }
+                catch {
+                    html = "";
+                }
             }
+            if (!html && movieHint) {
+                /* Detail movie tanpa daftar episode (Given Movie 2,
+                 * Kizumonogatari): halaman native tidak ada, server diambil
+                 * dari tiga sumber movie saja. */
+                let fallback = await findFallbackServers(episodeId, episodeId.replace(/-/g, " "), new Set(), { movie: true }).catch(() => []);
+                if (!fallback.length) {
+                    fallback = await findFallbackServers(episodeId, episodeId.replace(/-/g, " "), new Set()).catch(() => []);
+                }
+                res.json(setPayload(res, {
+                    data: {
+                        episodeId,
+                        title: episodeId.replace(/-subtitle-indonesia$/i, "").replace(/-/g, " "),
+                        href: `/samehadaku/episode/${episodeId}`,
+                        samehadakuUrl: "",
+                        releasedOn: "",
+                        embedList: fallback.map((s) => s.url),
+                        defaultEmbed: fallback[0]?.url || "",
+                        serverList: fallback,
+                        navigation: { all: "", next: "", prev: "" },
+                        note: fallback.length
+                            ? "Sumber movie MyNimeku/Oploverz (halaman native tidak ada)"
+                            : "Server movie tidak ditemukan di MyNimeku/Oploverz",
+                    },
+                }));
+                return;
+            }
+            if (!html)
+                throw new Error(`Episode tidak ditemukan: ${episodeId}`);
             const root = parseEpisodeHtml(html);
             let mirrorNote = activeBase === SAMEHADAKU_V2_URL ? "mirror v1.samehadaku.si" : "native samehadaku.li";
             const title = textOf(root.querySelector("h1.entry-title") || root.querySelector(".title h1") || root.querySelector("title"));
@@ -1082,30 +1122,58 @@ const samehadakuController = {
             {
                 const statuses = await validateEmbeds(allEmbedUrls);
                 const anyAlive = allEmbedUrls.some((url) => statuses.get(url) === "alive");
-                if (!anyAlive) {
-                    const fallback = await findFallbackServers(episodeId, title, new Set(allEmbedUrls)).catch(() => []);
-                    if (fallback.length) {
-                        serverList = [...fallback.filter((f) => /^https?:\/\//i.test(f.url) && !isBlockedEmbedHost(f.url)).map((f) => ({ ...f, label: f.label.replace(/<[^>]*>?/g, "").trim() || "Server" })), ...serverList];
-                        embedList = [...fallback.map((s) => s.url).filter((u) => /^https?:\/\//i.test(u) && !isBlockedEmbedHost(u)), ...embedList];
-                        const sources = [...new Set(fallback.map((s) => s.label.split(" • ")[0]))];
-                        fallbackNote = ` + fallback ${sources.join(", ")} (embed Samehadaku terdeteksi mati)`;
+                const fallbackUrls = new Set();
+                /* Movie selalu diperkaya dari tiga sumber Bos (MyNimeku,
+                 * Oploverz.ch, Oploverz.org) dan ditaruh di depan, walau
+                 * server native terdeteksi hidup — native movie sering
+                 * server-tunggal filedon/turbovid yang mati di browser.
+                 * Episode biasa: fallback hanya bila semua embed mati. */
+                if (movieHint || !anyAlive) {
+                    let fallback = await findFallbackServers(episodeId, title, new Set(allEmbedUrls), { movie: movieHint }).catch(() => []);
+                    if (movieHint && !fallback.length && !anyAlive) {
+                        /* Tiga sumber movie kosong + native mati: jalan terakhir
+                         * fallback umum (Anikuya sub Inggris paling belakang). */
+                        fallback = await findFallbackServers(episodeId, title, new Set(allEmbedUrls)).catch(() => []);
                     }
-                    else {
+                    if (fallback.length) {
+                        const clean = fallback
+                            .filter((f) => /^https?:\/\//i.test(f.url) && !isBlockedEmbedHost(f.url))
+                            .map((f) => ({ ...f, label: f.label.replace(/<[^>]*>?/g, "").trim() || "Server" }));
+                        clean.forEach((f) => fallbackUrls.add(f.url));
+                        /* Anikuya dibuang bila ada server dari tiga sumber movie. */
+                        const nativeKept = movieHint
+                            ? serverList.filter((s) => !/^Anikuya/i.test(s.label))
+                            : serverList;
+                        serverList = [...clean, ...nativeKept];
+                        embedList = [...clean.map((s) => s.url), ...embedList];
+                        const sources = [...new Set(clean.map((s) => s.label.split(" • ")[0]))];
+                        fallbackNote = movieHint
+                            ? ` + sumber movie ${sources.join(", ")}`
+                            : ` + fallback ${sources.join(", ")} (embed Samehadaku terdeteksi mati)`;
+                    }
+                    else if (!anyAlive) {
                         fallbackNote = allEmbedUrls.length
                             ? "; embed terdeteksi mati, fallback sumber lain tidak menemukan server hidup"
                             : "";
                     }
                 }
                 /* Urutan akhir: alive > unknown > dead; server terbukti mati
-                   dibuang bila ada alternatif (jangan tampilkan embed mati). */
+                   dibuang bila ada alternatif (jangan tampilkan embed mati).
+                   Movie: server tiga sumber tetap di depan server native. */
                 {
-                    const rank = (url) => statuses.get(url) === "alive" ? 0 : statuses.get(url) === "dead" ? 2 : 1;
+                    const rank = (url) => fallbackUrls.has(url)
+                        ? 0
+                        : statuses.get(url) === "alive"
+                            ? 1
+                            : statuses.get(url) === "dead"
+                                ? 3
+                                : 2;
                     serverList = [...serverList].sort((a, b) => rank(a.url) - rank(b.url));
                     embedList = [...embedList].sort((a, b) => rank(a) - rank(b));
-                    if (serverList.some((srv) => rank(srv.url) < 2))
-                        serverList = serverList.filter((srv) => rank(srv.url) < 2);
-                    if (embedList.some((url) => rank(url) < 2))
-                        embedList = embedList.filter((url) => rank(url) < 2);
+                    if (serverList.some((srv) => rank(srv.url) < 3))
+                        serverList = serverList.filter((srv) => rank(srv.url) < 3);
+                    if (embedList.some((url) => rank(url) < 3))
+                        embedList = embedList.filter((url) => rank(url) < 3);
                 }
             }
             const iframeEl = embedList[0] || "";

@@ -210,84 +210,6 @@ async function getNativeServerUrl(
   return findV2ServerEmbed(root, triple);
 }
 
-/* Cari server episode di v1.samehadaku.si lewat pencarian judul.
-   Slug episode .li sering beda alias dari v1 (mis. .li
-   tokyo-revengers-santen-sensou-hen-episode-5-subtitle-indonesia,
-   v1 tokyo-revengers-s4-episode-5) sehingga tebak-alias gagal dan
-   episode cuma punya embed .li yang token Blogger-nya mati, padahal
-   v1 punya data-embed Blogger hidup + filedon + mega (2026-12-19).
-   Kandidat dipilih dari tautan hasil cari yang nomor episodenya sama
-   dan token judulnya paling banyak tumpang tindih. */
-async function fetchV1ServersBySearch(
-  episodeId: string,
-  title: string,
-): Promise<{ label: string; url: string }[]> {
-  const epNum = episodeId.match(/-episode-(\d+(?:\.\d+)?)/i)?.[1] || "";
-  if (!epNum) return [];
-  const stop = new Set(["episode", "subtitle", "indonesia", "sub", "indo", "season"]);
-  const titleTokens = (text: string) =>
-    text.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ")
-      .filter((t) => t && !stop.has(t) && !/^s\d+$/.test(t) && t !== epNum);
-  const baseTitle = title.replace(/\bepisode\b.*$/i, "").trim();
-  const slugWords = episodeId.replace(/-episode-[\d.]+.*$/i, "").replace(/-/g, " ");
-  const queries = [...new Set([baseTitle, slugWords].filter(Boolean))];
-  const wanted = new Set(titleTokens(baseTitle || slugWords));
-  if (!wanted.size) return [];
-  const epPattern = new RegExp(`-episode-${epNum.replace(".", "\\.")}(?:-|/|$)`, "i");
-  for (const query of queries) {
-    try {
-      const html = await getHTMLV2(`/?s=${encodeURIComponent(query)}`);
-      const root = parseEpisodeHtml(html);
-      const candidates = new Map<string, number>();
-      for (const a of root.querySelectorAll("a[href]") as unknown as HTMLElement[]) {
-        const href = a.getAttribute("href") || "";
-        let pathname = "";
-        try { pathname = new URL(href, SAMEHADAKU_V2_URL).pathname; } catch { continue; }
-        if (!epPattern.test(pathname)) continue;
-        const overlap = titleTokens(pathname).filter((t) => wanted.has(t)).length;
-        if (overlap >= Math.min(2, wanted.size))
-          candidates.set(pathname, Math.max(candidates.get(pathname) || 0, overlap));
-      }
-      let best = [...candidates.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-      if (!best) {
-        /* Pencarian v1 sering hanya mengembalikan halaman series
-           (/anime/<slug>/), bukan episode. Ikuti series terbaik,
-           lalu cari tautan episode nomor yang sama di sana. */
-        const series = new Map<string, number>();
-        for (const a of root.querySelectorAll("a[href]") as unknown as HTMLElement[]) {
-          const href = a.getAttribute("href") || "";
-          let pathname = "";
-          try { pathname = new URL(href, SAMEHADAKU_V2_URL).pathname; } catch { continue; }
-          if (!/^\/anime\/[a-z0-9-]+\/?$/i.test(pathname)) continue;
-          const overlap = titleTokens(pathname).filter((t) => wanted.has(t)).length;
-          if (overlap >= Math.min(2, wanted.size))
-            series.set(pathname, Math.max(series.get(pathname) || 0, overlap));
-        }
-        const bestSeries = [...series.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-        if (bestSeries) {
-          const seriesRoot = parseEpisodeHtml(await getHTMLV2(bestSeries));
-          for (const a of seriesRoot.querySelectorAll("a[href]") as unknown as HTMLElement[]) {
-            const href = a.getAttribute("href") || "";
-            let pathname = "";
-            try { pathname = new URL(href, SAMEHADAKU_V2_URL).pathname; } catch { continue; }
-            if (epPattern.test(pathname)) { best = pathname; break; }
-          }
-        }
-      }
-      if (!best) continue;
-      const epHtml = await getHTMLV2(best);
-      const epRoot = parseEpisodeHtml(epHtml);
-      const servers = [...parseV2Servers(epRoot), ...parseMirrorServers(epRoot)];
-      const def = parseV2DefaultEmbed(epRoot);
-      if (def && !servers.some((s) => s.url === def)) servers.unshift({ label: "HD-1", url: def });
-      if (servers.length) return servers;
-    } catch {
-      /* coba query berikutnya */
-    }
-  }
-  return [];
-}
-
 
 /* Pencarian Samehadaku native (riset lanjutan 2026-10-08):
    Parser lama di engine bellonime membaca kartu `.animpost` dari
@@ -1148,6 +1070,14 @@ const samehadakuController = {
       }
 
       const pathname = `/${episodeId}/`;
+      /* Movie (Bos 2026-12-19): sumber utama/fallback hanya
+       * mynimeku.com + oploverz.ch + oploverz.org. UI mengirim
+       * ?movie=1 dari detail bertipe Movie; heuristik slug/judul
+       * jadi cadangan untuk tautan langsung. */
+      const movieHint =
+        String(req.query.movie || "") === "1" ||
+        /movie/i.test(episodeId) ||
+        !/-episode-\d+/i.test(episodeId);
       let html = "";
       let activeBase = baseUrl;
       try {
@@ -1159,9 +1089,51 @@ const samehadakuController = {
       /* Fallback mirror v1: episode banyak judul tidak ada di .li (boruto
          dst) dan hanya ada di v2. Kalau .li gagal, coba v2 langsung. */
       if (!html) {
-        html = await getHTMLV2(pathname);
-        activeBase = SAMEHADAKU_V2_URL;
+        try {
+          html = await getHTMLV2(pathname);
+          activeBase = SAMEHADAKU_V2_URL;
+        } catch {
+          html = "";
+        }
       }
+      if (!html && movieHint) {
+        /* Detail movie tanpa daftar episode (Given Movie 2,
+         * Kizumonogatari): halaman native tidak ada, server diambil
+         * dari tiga sumber movie saja. */
+        let fallback = await findFallbackServers(
+          episodeId,
+          episodeId.replace(/-/g, " "),
+          new Set(),
+          { movie: true },
+        ).catch(() => []);
+        if (!fallback.length) {
+          fallback = await findFallbackServers(
+            episodeId,
+            episodeId.replace(/-/g, " "),
+            new Set(),
+          ).catch(() => []);
+        }
+        res.json(
+          setPayload(res, {
+            data: {
+              episodeId,
+              title: episodeId.replace(/-subtitle-indonesia$/i, "").replace(/-/g, " "),
+              href: `/samehadaku/episode/${episodeId}`,
+              samehadakuUrl: "",
+              releasedOn: "",
+              embedList: fallback.map((s) => s.url),
+              defaultEmbed: fallback[0]?.url || "",
+              serverList: fallback,
+              navigation: { all: "", next: "", prev: "" },
+              note: fallback.length
+                ? "Sumber movie MyNimeku/Oploverz (halaman native tidak ada)"
+                : "Server movie tidak ditemukan di MyNimeku/Oploverz",
+            },
+          }),
+        );
+        return;
+      }
+      if (!html) throw new Error(`Episode tidak ditemukan: ${episodeId}`);
       const root = parseEpisodeHtml(html);
       let mirrorNote = activeBase === SAMEHADAKU_V2_URL ? "mirror v1.samehadaku.si" : "native samehadaku.li";
 
@@ -1235,15 +1207,6 @@ const samehadakuController = {
             /* coba path alias berikutnya */
           }
         }
-        /* Alias slug gagal (judul season beda nama di v1): cari
-           episode-nya di v1 lewat pencarian judul + nomor episode. */
-        if (serverList.length < 3) {
-          const searched = await fetchV1ServersBySearch(episodeId, title).catch(() => []);
-          if (searched.length) {
-            mergeServers(searched);
-            mirrorNote = "samehadaku.li + server mirror v1.samehadaku.si";
-          }
-        }
       }
 
       /* Urutan final: blogspot/blogger > filedon > lain; sametv.online
@@ -1263,51 +1226,69 @@ const samehadakuController = {
       let fallbackNote = "";
       const allEmbedUrls = [...new Set([...embedList, ...serverList.map((s) => s.url)])];
       {
-        let statuses = await validateEmbeds(allEmbedUrls);
-        let anyAlive = allEmbedUrls.some((url) => statuses.get(url) === "alive");
-        if (!anyAlive) {
-          /* Semua embed .li mati: v1.samehadaku.si wajib dicoba dulu
-             (server data-embed-nya sering hidup) sebelum sumber lain. */
-          const v1Servers = await fetchV1ServersBySearch(episodeId, title).catch(() => []);
-          const fresh = v1Servers.filter((s) => !allEmbedUrls.includes(s.url));
-          if (fresh.length) {
-            mergeServers(fresh);
-            serverList = sortServers(serverList);
-            embedList = sortEmbedUrls(embedList);
-            const freshStatuses = await validateEmbeds(fresh.map((s) => s.url));
-            statuses = new Map([...statuses, ...freshStatuses]);
-            anyAlive = fresh.some((s) => statuses.get(s.url) === "alive");
-            if (anyAlive) fallbackNote = " + server mirror v1.samehadaku.si (embed .li terdeteksi mati)";
-          }
-        }
-        if (!anyAlive) {
-          const fallback = await findFallbackServers(
+        const statuses = await validateEmbeds(allEmbedUrls);
+        const anyAlive = allEmbedUrls.some((url) => statuses.get(url) === "alive");
+        const fallbackUrls = new Set<string>();
+        /* Movie selalu diperkaya dari tiga sumber Bos (MyNimeku,
+         * Oploverz.ch, Oploverz.org) dan ditaruh di depan, walau
+         * server native terdeteksi hidup — native movie sering
+         * server-tunggal filedon/turbovid yang mati di browser.
+         * Episode biasa: fallback hanya bila semua embed mati. */
+        if (movieHint || !anyAlive) {
+          let fallback = await findFallbackServers(
             episodeId,
             title,
             new Set(allEmbedUrls),
+            { movie: movieHint },
           ).catch(() => []);
+          if (movieHint && !fallback.length && !anyAlive) {
+            /* Tiga sumber movie kosong + native mati: jalan terakhir
+             * fallback umum (Anikuya sub Inggris paling belakang). */
+            fallback = await findFallbackServers(
+              episodeId,
+              title,
+              new Set(allEmbedUrls),
+            ).catch(() => []);
+          }
           if (fallback.length) {
-            serverList = [...fallback.filter((f) => /^https?:\/\//i.test(f.url) && !isBlockedEmbedHost(f.url)).map((f) => ({ ...f, label: f.label.replace(/<[^>]*>?/g, "").trim() || "Server" })), ...serverList];
-            embedList = [...fallback.map((s) => s.url).filter((u) => /^https?:\/\//i.test(u) && !isBlockedEmbedHost(u)), ...embedList];
-            const sources = [...new Set(fallback.map((s) => s.label.split(" • ")[0]))];
-            fallbackNote = ` + fallback ${sources.join(", ")} (embed Samehadaku terdeteksi mati)`;
-          } else {
+            const clean = fallback
+              .filter((f) => /^https?:\/\//i.test(f.url) && !isBlockedEmbedHost(f.url))
+              .map((f) => ({ ...f, label: f.label.replace(/<[^>]*>?/g, "").trim() || "Server" }));
+            clean.forEach((f) => fallbackUrls.add(f.url));
+            /* Anikuya dibuang bila ada server dari tiga sumber movie. */
+            const nativeKept = movieHint
+              ? serverList.filter((s) => !/^Anikuya/i.test(s.label))
+              : serverList;
+            serverList = [...clean, ...nativeKept];
+            embedList = [...clean.map((s) => s.url), ...embedList];
+            const sources = [...new Set(clean.map((s) => s.label.split(" • ")[0]))];
+            fallbackNote = movieHint
+              ? ` + sumber movie ${sources.join(", ")}`
+              : ` + fallback ${sources.join(", ")} (embed Samehadaku terdeteksi mati)`;
+          } else if (!anyAlive) {
             fallbackNote = allEmbedUrls.length
               ? "; embed terdeteksi mati, fallback sumber lain tidak menemukan server hidup"
               : "";
           }
         }
         /* Urutan akhir: alive > unknown > dead; server terbukti mati
-           dibuang bila ada alternatif (jangan tampilkan embed mati). */
+           dibuang bila ada alternatif (jangan tampilkan embed mati).
+           Movie: server tiga sumber tetap di depan server native. */
         {
           const rank = (url: string) =>
-            statuses.get(url) === "alive" ? 0 : statuses.get(url) === "dead" ? 2 : 1;
+            fallbackUrls.has(url)
+              ? 0
+              : statuses.get(url) === "alive"
+                ? 1
+                : statuses.get(url) === "dead"
+                  ? 3
+                  : 2;
           serverList = [...serverList].sort((a, b) => rank(a.url) - rank(b.url));
           embedList = [...embedList].sort((a, b) => rank(a) - rank(b));
-          if (serverList.some((srv) => rank(srv.url) < 2))
-            serverList = serverList.filter((srv) => rank(srv.url) < 2);
-          if (embedList.some((url) => rank(url) < 2))
-            embedList = embedList.filter((url) => rank(url) < 2);
+          if (serverList.some((srv) => rank(srv.url) < 3))
+            serverList = serverList.filter((srv) => rank(srv.url) < 3);
+          if (embedList.some((url) => rank(url) < 3))
+            embedList = embedList.filter((url) => rank(url) < 3);
         }
       }
       const iframeEl = embedList[0] || "";
