@@ -38,7 +38,7 @@ export interface IFallbackServer {
 type EmbedStatus = "alive" | "dead" | "unknown";
 
 const VALIDATE_TIMEOUT_MS = 3_500;
-const SOURCE_BUDGET_MS = 8_000;
+const SOURCE_BUDGET_MS = 12_000;
 const ALIVE_TTL_MS = 30 * 60_000;
 const DEAD_TTL_MS = 10 * 60_000;
 const FALLBACK_TTL_MS = 30 * 60_000;
@@ -296,7 +296,7 @@ async function fetchText(url: string, timeoutMs = 8_000): Promise<string> {
 
 /* ---------- Anoboy ---------- */
 async function anoboyFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
-  const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+  const queries = [...new Set([ref.titleQuery, ref.baseSlug.replace(/-/g, " "), ref.shortQuery])];
   let slug = "";
   for (const q of queries) {
     const html = await fetchText(
@@ -328,7 +328,7 @@ async function anoboyFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
 
 /* ---------- Oploverz (backapi) ---------- */
 async function oploverzFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
-  const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+  const queries = [...new Set([ref.titleQuery, ref.baseSlug.replace(/-/g, " "), ref.shortQuery])];
   let slug = "";
   for (const q of queries) {
     const raw = await fetchText(
@@ -367,7 +367,7 @@ async function oploverzFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
 
 /* ---------- Otakudesu ---------- */
 async function otakudesuFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
-  const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+  const queries = [...new Set([ref.titleQuery, ref.baseSlug.replace(/-/g, " "), ref.shortQuery])];
   let animeId = "";
   for (const q of queries) {
     try {

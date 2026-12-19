@@ -29,7 +29,7 @@ import oploverzParser from "../parsers/oploverz-backapi.parser.js";
 import otakudesuParser from "../parsers/otakudesu.parser.js";
 import otakudesuScraper from "../scrapers/otakudesu.scraper.js";
 const VALIDATE_TIMEOUT_MS = 3_500;
-const SOURCE_BUDGET_MS = 8_000;
+const SOURCE_BUDGET_MS = 12_000;
 const ALIVE_TTL_MS = 30 * 60_000;
 const DEAD_TTL_MS = 10 * 60_000;
 const FALLBACK_TTL_MS = 30 * 60_000;
@@ -278,7 +278,7 @@ async function fetchText(url, timeoutMs = 8_000) {
 }
 /* ---------- Anoboy ---------- */
 async function anoboyFallback(ref) {
-    const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+    const queries = [...new Set([ref.titleQuery, ref.baseSlug.replace(/-/g, " "), ref.shortQuery])];
     let slug = "";
     for (const q of queries) {
         const html = await fetchText(`${anoboyConfig.baseUrl}/?s=${encodeURIComponent(q)}`).catch(() => "");
@@ -303,7 +303,7 @@ async function anoboyFallback(ref) {
 }
 /* ---------- Oploverz (backapi) ---------- */
 async function oploverzFallback(ref) {
-    const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+    const queries = [...new Set([ref.titleQuery, ref.baseSlug.replace(/-/g, " "), ref.shortQuery])];
     let slug = "";
     for (const q of queries) {
         const raw = await fetchText(`${oploverzConfig.baseUrl}/api/series?q=${encodeURIComponent(q)}&page=1`)
@@ -336,7 +336,7 @@ async function oploverzFallback(ref) {
 }
 /* ---------- Otakudesu ---------- */
 async function otakudesuFallback(ref) {
-    const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+    const queries = [...new Set([ref.titleQuery, ref.baseSlug.replace(/-/g, " "), ref.shortQuery])];
     let animeId = "";
     for (const q of queries) {
         try {
