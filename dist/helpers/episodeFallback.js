@@ -627,7 +627,7 @@ async function mynimekuEpisodeServers(episodeSlug) {
 async function mynimekuFallback(ref) {
     const ep = ref.episode ?? 1;
     const epPadded = String(ep).padStart(2, "0");
-    const seriesSlugs = [...new Set(slugBases(ref).flatMap((b) => [b, `${b}-bd`, b.replace(/-bd$/, "")]))];
+    const seriesSlugs = [...new Set(slugBases(ref).slice(0, 6).flatMap((b) => [b, `${b}-bd`, b.replace(/-bd$/, "")]))].slice(0, 12);
     const episodeSlugs = seriesSlugs.flatMap((slug) => [
         `${slug}-episode-${epPadded}-subtitle-indonesia`,
         ...(ep === 0 ? [`${slug}-episode-00-2-subtitle-indonesia`] : []),
@@ -641,9 +641,8 @@ async function mynimekuFallback(ref) {
      * Movie 27): coba beberapa query, terima kandidat movie dengan
      * nomor movie sama + token franchise sama. */
     const queries = [...new Set([
-            ref.titleQuery,
             ref.titleQuery.replace(/detective/i, "meitantei"),
-            ref.baseSlug.replace(/-/g, " ").replace(/detective/i, "meitantei"),
+            ref.titleQuery,
             ref.shortQuery,
         ])];
     const movieNo = ref.baseSlug.match(/movie-(\d+)/)?.[1] || ref.titleQuery.match(/movie\s+(\d+)/i)?.[1];
@@ -727,13 +726,12 @@ function extractEmbedUrls(html) {
 function slugBases(ref) {
     const titleSlug = slugifyTitle(ref.titleQuery);
     const raw = [ref.baseSlug, titleSlug, `${titleSlug}-bd`, titleSlug.replace(/-bd$/, "")];
-    const variants = raw.flatMap((b) => [
-        b,
-        b.replace(/-movie(?=-|$)/, ""),
-        b.includes("-movie") ? b : b.replace(/^([a-z0-9]+(?:-[a-z0-9]+)*?)(-\d+)?$/, "$1-movie$2"),
-        b.replace(/^detective-/, "meitantei-"),
-        b.replace(/^meitantei-/, "detective-"),
-    ]);
+    const variants = [...raw, ...raw.flatMap((b) => [
+            b.replace(/-movie(?=-|$)/, ""),
+            b.includes("-movie") ? b : b.replace(/^([a-z0-9]+(?:-[a-z0-9]+)*?)(-\d+)?$/, "$1-movie$2"),
+            b.replace(/^detective-/, "meitantei-"),
+            b.replace(/^meitantei-/, "detective-"),
+        ])];
     return [...new Set(variants.filter(Boolean))];
 }
 async function firstEmbedPage(baseUrl, paths, minLength = 0) {
