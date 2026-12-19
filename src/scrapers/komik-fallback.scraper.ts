@@ -109,7 +109,11 @@ export function parseChapterSlug(chapterSlug: string) {
   // keduanya bikin 400 padahal chapternya ada (audit 2026-12-19).
   const m = chapterSlug.match(/^(.+)-chapter-(\d+(?:[.-]\d+)?)(?:-end)?$/i);
   if (!m) return null;
-  const prefix = m[1]!.replace(/%[0-9a-f]{2}/gi, "").replace(/-+$/, "");
+  const prefix = m[1]!
+    .replace(/%[0-9a-f]{2}/gi, "")
+    .replace(/[^a-z0-9-]+/gi, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
   return { prefix, numStr: m[2]!, chapter: Number(m[2]!.replace("-", ".")) };
 }
 
