@@ -712,11 +712,9 @@ async function mynimekuEpisodeServers(episodeSlug: string): Promise<IFallbackSer
 async function mynimekuFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
   const ep = ref.episode ?? 1;
   const epPadded = String(ep).padStart(2, "0");
-  const titleSlug = slugifyTitle(ref.titleQuery);
-  const seriesSlugs = [...new Set([
-    ref.baseSlug, `${ref.baseSlug}-bd`, ref.baseSlug.replace(/-bd$/, ""),
-    titleSlug, `${titleSlug}-bd`, titleSlug.replace(/-bd$/, ""),
-  ].filter(Boolean))];
+  const seriesSlugs = [...new Set(
+    slugBases(ref).flatMap((b) => [b, `${b}-bd`, b.replace(/-bd$/, "")]),
+  )];
   const episodeSlugs = seriesSlugs.flatMap((slug) => [
     `${slug}-episode-${epPadded}-subtitle-indonesia`,
     ...(ep === 0 ? [`${slug}-episode-00-2-subtitle-indonesia`] : []),
@@ -728,22 +726,41 @@ async function mynimekuFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
   );
   const hit = guessed.find((servers) => servers.length);
   if (hit) return hit;
-  /* Tebakan slug gagal: pencarian situs, cocokkan slug series. */
-  try {
-    const html = await fetchText(
-      `https://www.mynimeku.com/search/${encodeURIComponent(ref.titleQuery).replace(/%20/g, "+")}/`,
-      10_000,
-    );
-    const candidates = [...new Set(
-      [...html.matchAll(/mynimeku\.com\/series\/([a-z0-9-]+)\//gi)].map((m) => m[1]!),
-    )].map((slug) => ({ title: slug.replace(/-/g, " "), slug }));
-    const found = pickBest(ref, candidates);
-    if (found) {
-      return await mynimekuEpisodeServers(
-        `${found.slug}-episode-${epPadded}-subtitle-indonesia`,
+  /* Tebakan slug gagal: pencarian situs, cocokkan slug series.
+   * Judul Inggris vs Jepang beda (Detective vs Meitantei Conan
+   * Movie 27): coba beberapa query, terima kandidat movie dengan
+   * nomor movie sama + token franchise sama. */
+  const queries = [...new Set([
+    ref.titleQuery,
+    ref.titleQuery.replace(/detective/i, "meitantei"),
+    ref.baseSlug.replace(/-/g, " ").replace(/detective/i, "meitantei"),
+    ref.shortQuery,
+  ])];
+  const movieNo = ref.baseSlug.match(/movie-(\d+)/)?.[1] || ref.titleQuery.match(/movie\s+(\d+)/i)?.[1];
+  for (const q of queries) {
+    try {
+      const html = await fetchText(
+        `https://www.mynimeku.com/search/${encodeURIComponent(q).replace(/%20/g, "+")}/`,
+        10_000,
       );
-    }
-  } catch { /* pencarian gagal */ }
+      const candidates = [...new Set(
+        [...html.matchAll(/mynimeku\.com\/series\/([a-z0-9-]+)\//gi)].map((m) => m[1]!),
+      )].map((slug) => ({ title: slug.replace(/-/g, " "), slug }));
+      let found = pickBest(ref, candidates);
+      if (!found && movieNo) {
+        found = candidates.find((c) =>
+          new RegExp(`movie-${movieNo}(?:-|$)`).test(c.slug) &&
+          [...tokensOf(ref.baseSlug)].filter((t) => c.slug.split("-").includes(t)).length >= 2,
+        ) || null;
+      }
+      if (found) {
+        const servers = await mynimekuEpisodeServers(
+          `${found.slug}-episode-${epPadded}-subtitle-indonesia`,
+        ).catch(() => [] as IFallbackServer[]);
+        if (servers.length) return servers;
+      }
+    } catch { /* pencarian gagal: query berikutnya */ }
+  }
   return [];
 }
 
