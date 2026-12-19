@@ -210,6 +210,59 @@ async function getNativeServerUrl(
   return findV2ServerEmbed(root, triple);
 }
 
+/* Cari server episode di v1.samehadaku.si lewat pencarian judul.
+   Slug episode .li sering beda alias dari v1 (mis. .li
+   tokyo-revengers-santen-sensou-hen-episode-5-subtitle-indonesia,
+   v1 tokyo-revengers-s4-episode-5) sehingga tebak-alias gagal dan
+   episode cuma punya embed .li yang token Blogger-nya mati, padahal
+   v1 punya data-embed Blogger hidup + filedon + mega (2026-12-19).
+   Kandidat dipilih dari tautan hasil cari yang nomor episodenya sama
+   dan token judulnya paling banyak tumpang tindih. */
+async function fetchV1ServersBySearch(
+  episodeId: string,
+  title: string,
+): Promise<{ label: string; url: string }[]> {
+  const epNum = episodeId.match(/-episode-(\d+(?:\.\d+)?)/i)?.[1] || "";
+  if (!epNum) return [];
+  const stop = new Set(["episode", "subtitle", "indonesia", "sub", "indo", "season"]);
+  const titleTokens = (text: string) =>
+    text.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ")
+      .filter((t) => t && !stop.has(t) && !/^s\d+$/.test(t) && t !== epNum);
+  const baseTitle = title.replace(/\bepisode\b.*$/i, "").trim();
+  const slugWords = episodeId.replace(/-episode-[\d.]+.*$/i, "").replace(/-/g, " ");
+  const queries = [...new Set([baseTitle, slugWords].filter(Boolean))];
+  const wanted = new Set(titleTokens(baseTitle || slugWords));
+  if (!wanted.size) return [];
+  const epPattern = new RegExp(`-episode-${epNum.replace(".", "\\.")}(?:-|/|$)`, "i");
+  for (const query of queries) {
+    try {
+      const html = await getHTMLV2(`/?s=${encodeURIComponent(query)}`);
+      const root = parseEpisodeHtml(html);
+      const candidates = new Map<string, number>();
+      for (const a of root.querySelectorAll("a[href]") as unknown as HTMLElement[]) {
+        const href = a.getAttribute("href") || "";
+        let pathname = "";
+        try { pathname = new URL(href, SAMEHADAKU_V2_URL).pathname; } catch { continue; }
+        if (!epPattern.test(pathname)) continue;
+        const overlap = titleTokens(pathname).filter((t) => wanted.has(t)).length;
+        if (overlap >= Math.min(2, wanted.size))
+          candidates.set(pathname, Math.max(candidates.get(pathname) || 0, overlap));
+      }
+      const best = [...candidates.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (!best) continue;
+      const epHtml = await getHTMLV2(best);
+      const epRoot = parseEpisodeHtml(epHtml);
+      const servers = [...parseV2Servers(epRoot), ...parseMirrorServers(epRoot)];
+      const def = parseV2DefaultEmbed(epRoot);
+      if (def && !servers.some((s) => s.url === def)) servers.unshift({ label: "HD-1", url: def });
+      if (servers.length) return servers;
+    } catch {
+      /* coba query berikutnya */
+    }
+  }
+  return [];
+}
+
 
 /* Pencarian Samehadaku native (riset lanjutan 2026-10-08):
    Parser lama di engine bellonime membaca kartu `.animpost` dari
@@ -1157,6 +1210,15 @@ const samehadakuController = {
             /* coba path alias berikutnya */
           }
         }
+        /* Alias slug gagal (judul season beda nama di v1): cari
+           episode-nya di v1 lewat pencarian judul + nomor episode. */
+        if (serverList.length < 3) {
+          const searched = await fetchV1ServersBySearch(episodeId, title).catch(() => []);
+          if (searched.length) {
+            mergeServers(searched);
+            mirrorNote = "samehadaku.li + server mirror v1.samehadaku.si";
+          }
+        }
       }
 
       /* Urutan final: blogspot/blogger > filedon > lain; sametv.online
@@ -1176,8 +1238,23 @@ const samehadakuController = {
       let fallbackNote = "";
       const allEmbedUrls = [...new Set([...embedList, ...serverList.map((s) => s.url)])];
       {
-        const statuses = await validateEmbeds(allEmbedUrls);
-        const anyAlive = allEmbedUrls.some((url) => statuses.get(url) === "alive");
+        let statuses = await validateEmbeds(allEmbedUrls);
+        let anyAlive = allEmbedUrls.some((url) => statuses.get(url) === "alive");
+        if (!anyAlive) {
+          /* Semua embed .li mati: v1.samehadaku.si wajib dicoba dulu
+             (server data-embed-nya sering hidup) sebelum sumber lain. */
+          const v1Servers = await fetchV1ServersBySearch(episodeId, title).catch(() => []);
+          const fresh = v1Servers.filter((s) => !allEmbedUrls.includes(s.url));
+          if (fresh.length) {
+            mergeServers(fresh);
+            serverList = sortServers(serverList);
+            embedList = sortEmbedUrls(embedList);
+            const freshStatuses = await validateEmbeds(fresh.map((s) => s.url));
+            statuses = new Map([...statuses, ...freshStatuses]);
+            anyAlive = fresh.some((s) => statuses.get(s.url) === "alive");
+            if (anyAlive) fallbackNote = " + server mirror v1.samehadaku.si (embed .li terdeteksi mati)";
+          }
+        }
         if (!anyAlive) {
           const fallback = await findFallbackServers(
             episodeId,
