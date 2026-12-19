@@ -38,7 +38,7 @@ export interface IFallbackServer {
 type EmbedStatus = "alive" | "dead" | "unknown";
 
 const VALIDATE_TIMEOUT_MS = 3_500;
-const SOURCE_BUDGET_MS = 12_000;
+const SOURCE_BUDGET_MS = 18_000; // Anikuya 3 fetch berurutan, 12 dtk kurang
 const ALIVE_TTL_MS = 30 * 60_000;
 const DEAD_TTL_MS = 10 * 60_000;
 const FALLBACK_TTL_MS = 30 * 60_000;
@@ -285,9 +285,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   ]);
 }
 
-async function fetchText(url: string, timeoutMs = 8_000): Promise<string> {
+async function fetchText(
+  url: string,
+  timeoutMs = 8_000,
+  referer = "",
+): Promise<string> {
   const res = await fetch(url, {
-    headers: { "User-Agent": userAgent },
+    headers: {
+      "User-Agent": userAgent,
+      ...(referer ? { Referer: referer, Origin: new URL(referer).origin } : {}),
+    },
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} untuk ${url}`);
@@ -521,6 +528,137 @@ async function animekiidFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
   return [];
 }
 
+/* ---------- Anichin mirror (anichin.com.co) ----------
+ * Bos minta movie dicari yang v2 (2026-12-19): v2.samehadaku.how
+ * terverifikasi redirect ke v1.samehadaku.si dan 5 movie gagal
+ * (Ansatsu Minna no Jikan, Conan Movie 28, Hyakuemu, Project Sekai,
+ * Shibou Cloudy Beach) 404 di sana; samehadaku.today embed-nya sama
+ * persis dengan .li (filedon/turbovid mati yang sama). Mirror
+ * anichin.com.co katalognya tumpang tindih tapi embed-nya beda:
+ * Black Clover S2 ep12, Romelia ep12, Daiseijo ep13 Blogger-nya
+ * hidup (googlevideo) padahal .li upbolt 403. Slug episode pola
+ * sama, nomor <10 di-pad 2 digit. */
+async function anichinFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
+  const ep = ref.episode ?? 1;
+  const paths = [
+    `/${ref.baseSlug}-episode-${String(ep).padStart(2, "0")}-subtitle-indonesia/`,
+    `/${ref.baseSlug}-episode-${ep}-subtitle-indonesia/`,
+    ...(ref.isMovie
+      ? [
+          `/${ref.baseSlug}-movie-subtitle-indonesia/`,
+          `/${ref.baseSlug}-subtitle-indonesia/`,
+        ]
+      : []),
+  ];
+  for (const path of [...new Set(paths)]) {
+    try {
+      const html = await fetchText(`https://anichin.com.co${path}`);
+      const root = parse(html) as unknown as HTMLElement;
+      const urls = (root.querySelectorAll("iframe") as unknown as HTMLElement[])
+        .map(
+          (f) =>
+            f.getAttribute("data-litespeed-src") ||
+            f.getAttribute("data-src") ||
+            f.getAttribute("src") ||
+            "",
+        )
+        .map((u) => u.trim())
+        .filter((u) => /^https?:\/\//i.test(u));
+      if (urls.length) {
+        return [...new Set(urls)].map((url, i) => ({
+          label: `Anichin • Video${urls.length > 1 ? ` ${i + 1}` : ""}`,
+          url,
+        }));
+      }
+    } catch {
+      /* 404 pola slug ini: coba pola berikutnya */
+    }
+  }
+  return [];
+}
+
+/* ---------- Anikuya (terakhir, sub Inggris) ----------
+ * 5 movie gagal tidak ada di v1/v2 Samehadaku dan embed Indo di
+ * Anoboy/Anichin/today sama-sama mati. Anikuya search API menemukan
+ * kelimanya (judul Jepang cocok), stream megaplay.buzz hidup dan
+ * bisa di-iframe, tapi subtitle-nya Inggris (sumber anikototv) —
+ * hanya dipakai bila semua sumber Indo mati, label jujur. */
+function slugifyTitle(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+async function anikuyaFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
+  const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+  let slug = "";
+  for (const q of queries) {
+    try {
+      const raw = JSON.parse(
+        await fetchText(
+          `https://anikuya.biz.id/api/anime/search?q=${encodeURIComponent(q)}`,
+          8_000,
+          "https://anikuya.biz.id/",
+        ),
+      );
+      const items: any[] = raw?.data?.items ?? [];
+      /* Skor dari judul Jepang saja; slug Inggris (100-meters,
+       * shiboyugi-playing-death-games...) mengotori token match.
+       * Slug sync tetap dari judul Inggris. */
+      const byJapaneseSlug = new Map(
+        items.map((item) => [
+          slugifyTitle(String(item.japanese_title || item.title || "")),
+          slugifyTitle(String(item.title || "")),
+        ]),
+      );
+      const found = pickBest(
+        ref,
+        items.map((item) => ({
+          title: String(item.japanese_title || item.title || ""),
+          slug: slugifyTitle(String(item.japanese_title || item.title || "")),
+        })),
+      );
+      if (found) {
+        slug = byJapaneseSlug.get(found.slug) || found.slug;
+        break;
+      }
+    } catch {
+      /* coba query berikutnya */
+    }
+  }
+  if (!slug) return [];
+  const sync = JSON.parse(
+    await fetchText(
+      `https://anikuya.biz.id/api/anime/episodes-sync?slug=${encodeURIComponent(slug)}`,
+      8_000,
+      "https://anikuya.biz.id/",
+    ),
+  );
+  const episodes: any[] = sync?.episodes ?? [];
+  const target =
+    episodes.find((e) => Number(e.number) === (ref.episode ?? 1)) ||
+    (ref.isMovie && episodes.length === 1 ? episodes[0] : null);
+  if (!target?.token) return [];
+  const watch = JSON.parse(
+    await fetchText(
+      `https://anikuya.biz.id/api/anime/watch?v=${encodeURIComponent(target.token)}`,
+      8_000,
+      "https://anikuya.biz.id/",
+    ),
+  );
+  const streams: any[] = watch?.data?.streams ?? [];
+  const sub = streams.find((s) => s.type === "sub") || streams[0];
+  return (sub?.servers ?? [])
+    .filter((s: any) => s.iframe_url)
+    .map((s: any) => ({
+      label: `Anikuya • ${s.name || "Video"} (sub Inggris)`,
+      url: String(s.iframe_url),
+    }));
+}
+
 /* ---------- orkestrasi + cache/singleflight ---------- */
 const fallbackCache = new Map<
   string,
@@ -544,7 +682,7 @@ export async function findFallbackServers(
   }
   const work = (async (): Promise<IFallbackServer[]> => {
     const ref = parseEpisodeRef(episodeId, title);
-    const sources = [anoboyFallback, otakudesuFallback, animekiidFallback, oploverzFallback];
+    const sources = [anoboyFallback, otakudesuFallback, animekiidFallback, anichinFallback, oploverzFallback, anikuyaFallback];
     const settled = await Promise.allSettled(
       sources.map((fn) => withTimeout(fn(ref), SOURCE_BUDGET_MS)),
     );
@@ -566,8 +704,11 @@ export async function findFallbackServers(
       .filter((c) => statuses.get(c.url) !== "dead")
       .sort(
         (a, b) =>
+          /* Anikuya sub Inggris selalu di belakang sumber Indo. */
+          (a.label.startsWith("Anikuya") ? 1 : 0) -
+            (b.label.startsWith("Anikuya") ? 1 : 0) ||
           (statuses.get(a.url) === "alive" ? 0 : 1) -
-          (statuses.get(b.url) === "alive" ? 0 : 1),
+            (statuses.get(b.url) === "alive" ? 0 : 1),
       );
     if (fallbackCache.size > 200) fallbackCache.clear();
     fallbackCache.set(episodeId, {
