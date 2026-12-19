@@ -29,7 +29,7 @@ import oploverzParser from "../parsers/oploverz-backapi.parser.js";
 import otakudesuParser from "../parsers/otakudesu.parser.js";
 import otakudesuScraper from "../scrapers/otakudesu.scraper.js";
 const VALIDATE_TIMEOUT_MS = 3_500;
-const SOURCE_BUDGET_MS = 12_000;
+const SOURCE_BUDGET_MS = 18_000; // Anikuya 3 fetch berurutan, 12 dtk kurang
 const ALIVE_TTL_MS = 30 * 60_000;
 const DEAD_TTL_MS = 10 * 60_000;
 const FALLBACK_TTL_MS = 30 * 60_000;
@@ -83,12 +83,32 @@ async function readBodyCapped(res, cap = 300_000) {
 }
 async function probeEmbed(url) {
     const host = hostOf(url);
+    if (host === "players.myplayerku.my.id") {
+        /* MP4 MyNimeku: cukup verifikasi redirect ke file video; mengikuti
+           redirect penuh sering timeout dari egress server padahal di
+           browser Bos jalan. */
+        try {
+            const r = await fetch(url, {
+                headers: { "User-Agent": userAgent },
+                signal: AbortSignal.timeout(VALIDATE_TIMEOUT_MS),
+                redirect: "manual",
+            });
+            await r.body?.cancel().catch(() => undefined);
+            const loc = r.headers.get("location") || "";
+            if ((r.status === 301 || r.status === 302) && /\.mp4|googleapis\.com|myplayerku/.test(loc))
+                return "alive";
+            return r.ok ? "alive" : "unknown";
+        }
+        catch {
+            return "unknown";
+        }
+    }
     if (!host || !/^https?:\/\//i.test(url))
         return "unknown";
     let res;
     try {
         res = await fetch(url, {
-            headers: { "User-Agent": userAgent, Referer: "https://samehadaku.li/" },
+            headers: { "User-Agent": userAgent, Referer: "https://samehadaku.li/", Range: "bytes=0-1023" },
             signal: AbortSignal.timeout(VALIDATE_TIMEOUT_MS),
             redirect: "follow",
         });
@@ -120,6 +140,10 @@ async function probeEmbed(url) {
         (/frame-ancestors/.test(csp) && !/frame-ancestors[^;]*\*/.test(csp))) {
         await res.body?.cancel().catch(() => undefined);
         return "dead";
+    }
+    if ((res.headers.get("content-type") || "").startsWith("video/")) {
+        await res.body?.cancel().catch(() => undefined);
+        return "alive"; // MP4 langsung (MyNimeku myplayerku)
     }
     const body = await readBodyCapped(res);
     if (/video is unavailable|video unavailable|file not found|video not found|file (?:was )?deleted|video (?:was )?deleted/i.test(body)) {
@@ -267,9 +291,12 @@ function withTimeout(promise, ms) {
         new Promise((_, reject) => setTimeout(() => reject(new Error("timeout sumber fallback")), ms)),
     ]);
 }
-async function fetchText(url, timeoutMs = 8_000) {
+async function fetchText(url, timeoutMs = 8_000, referer = "") {
     const res = await fetch(url, {
-        headers: { "User-Agent": userAgent },
+        headers: {
+            "User-Agent": userAgent,
+            ...(referer ? { Referer: referer, Origin: new URL(referer).origin } : {}),
+        },
         signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok)
@@ -466,6 +493,246 @@ async function animekiidFallback(ref) {
     }
     return [];
 }
+/* ---------- Anichin mirror (anichin.com.co) ----------
+ * Bos minta movie dicari yang v2 (2026-12-19): v2.samehadaku.how
+ * terverifikasi redirect ke v1.samehadaku.si dan 5 movie gagal
+ * (Ansatsu Minna no Jikan, Conan Movie 28, Hyakuemu, Project Sekai,
+ * Shibou Cloudy Beach) 404 di sana; samehadaku.today embed-nya sama
+ * persis dengan .li (filedon/turbovid mati yang sama). Mirror
+ * anichin.com.co katalognya tumpang tindih tapi embed-nya beda:
+ * Black Clover S2 ep12, Romelia ep12, Daiseijo ep13 Blogger-nya
+ * hidup (googlevideo) padahal .li upbolt 403. Slug episode pola
+ * sama, nomor <10 di-pad 2 digit. */
+async function anichinFallback(ref) {
+    const ep = ref.episode ?? 1;
+    const paths = [
+        `/${ref.baseSlug}-episode-${String(ep).padStart(2, "0")}-subtitle-indonesia/`,
+        `/${ref.baseSlug}-episode-${ep}-subtitle-indonesia/`,
+        ...(ref.isMovie
+            ? [
+                `/${ref.baseSlug}-movie-subtitle-indonesia/`,
+                `/${ref.baseSlug}-subtitle-indonesia/`,
+            ]
+            : []),
+    ];
+    for (const path of [...new Set(paths)]) {
+        try {
+            const html = await fetchText(`https://anichin.com.co${path}`);
+            const root = parse(html);
+            const urls = root.querySelectorAll("iframe")
+                .map((f) => f.getAttribute("data-litespeed-src") ||
+                f.getAttribute("data-src") ||
+                f.getAttribute("src") ||
+                "")
+                .map((u) => u.trim())
+                .filter((u) => /^https?:\/\//i.test(u));
+            if (urls.length) {
+                return [...new Set(urls)].map((url, i) => ({
+                    label: `Anichin • Video${urls.length > 1 ? ` ${i + 1}` : ""}`,
+                    url,
+                }));
+            }
+        }
+        catch {
+            /* 404 pola slug ini: coba pola berikutnya */
+        }
+    }
+    return [];
+}
+/* ---------- Anikuya (terakhir, sub Inggris) ----------
+ * 5 movie gagal tidak ada di v1/v2 Samehadaku dan embed Indo di
+ * Anoboy/Anichin/today sama-sama mati. Anikuya search API menemukan
+ * kelimanya (judul Jepang cocok), stream megaplay.buzz hidup dan
+ * bisa di-iframe, tapi subtitle-nya Inggris (sumber anikototv) —
+ * hanya dipakai bila semua sumber Indo mati, label jujur. */
+function slugifyTitle(text) {
+    return text
+        .toLowerCase()
+        .normalize("NFKD")
+        .replace(/[̀-ͯ]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+}
+async function anikuyaFallback(ref) {
+    const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+    let slug = "";
+    for (const q of queries) {
+        try {
+            const raw = JSON.parse(await fetchText(`https://anikuya.biz.id/api/anime/search?q=${encodeURIComponent(q)}`, 8_000, "https://anikuya.biz.id/"));
+            const items = raw?.data?.items ?? [];
+            /* Skor dari judul Jepang saja; slug Inggris (100-meters,
+             * shiboyugi-playing-death-games...) mengotori token match.
+             * Slug sync tetap dari judul Inggris. */
+            const byJapaneseSlug = new Map(items.map((item) => [
+                slugifyTitle(String(item.japanese_title || item.title || "")),
+                slugifyTitle(String(item.title || "")),
+            ]));
+            const found = pickBest(ref, items.map((item) => ({
+                title: String(item.japanese_title || item.title || ""),
+                slug: slugifyTitle(String(item.japanese_title || item.title || "")),
+            })));
+            if (found) {
+                slug = byJapaneseSlug.get(found.slug) || found.slug;
+                break;
+            }
+        }
+        catch {
+            /* coba query berikutnya */
+        }
+    }
+    if (!slug)
+        return [];
+    const sync = JSON.parse(await fetchText(`https://anikuya.biz.id/api/anime/episodes-sync?slug=${encodeURIComponent(slug)}`, 8_000, "https://anikuya.biz.id/"));
+    const episodes = sync?.episodes ?? [];
+    const target = episodes.find((e) => Number(e.number) === (ref.episode ?? 1)) ||
+        (ref.isMovie && episodes.length === 1 ? episodes[0] : null);
+    if (!target?.token)
+        return [];
+    const watch = JSON.parse(await fetchText(`https://anikuya.biz.id/api/anime/watch?v=${encodeURIComponent(target.token)}`, 8_000, "https://anikuya.biz.id/"));
+    const streams = watch?.data?.streams ?? [];
+    const sub = streams.find((s) => s.type === "sub") || streams[0];
+    return (sub?.servers ?? [])
+        .filter((s) => s.iframe_url)
+        .map((s) => ({
+        label: `Anikuya • ${s.name || "Video"} (sub Inggris)`,
+        url: String(s.iframe_url),
+    }));
+}
+/* ---------- MyNimeku (sub Indo, MP4 langsung) ----------
+ * Bos kasih 2026-12-19. Halaman episode WordPress:
+ * /episode/<slug>-episode-<NN>-subtitle-indonesia/, tombol server
+ * data-player-url ke players.myplayerku.my.id (public/drive/proxy)
+ * yang redirect ke MP4 sub Indo. Kelima movie gagal + Tougen Anki
+ * Nikko ep0 ada di sini. Slug series sering = slug judul (+-bd). */
+async function mynimekuEpisodeServers(episodeSlug) {
+    const html = await fetchText(`https://www.mynimeku.com/episode/${episodeSlug}/`, 10_000);
+    const root = parse(html);
+    const buttons = root.querySelectorAll("[data-player-url]")
+        .map((b) => ({
+        url: (b.getAttribute("data-player-url") || "").replace(/&#0?38;/g, "&").trim(),
+        host: (b.getAttribute("data-player-host") || "").trim(),
+        type: (b.getAttribute("data-player-type") || "").trim(),
+    }))
+        .filter((b) => /^https?:\/\//i.test(b.url));
+    const rank = (b) => {
+        const pref = ["public:CLOUD 480P", "public:DRIVE 480P", "private:PROXY 480P", "public:CLOUD 720P", "public:DRIVE 720P", "private:PROXY 720P"];
+        const i = pref.indexOf(`${b.type}:${b.host.toUpperCase()}`);
+        return i === -1 ? 99 : i;
+    };
+    return buttons
+        .sort((a, b) => rank(a) - rank(b))
+        .slice(0, 4)
+        .map((b) => ({ label: `MyNimeku • ${b.host || "Video"}`, url: b.url }));
+}
+async function mynimekuFallback(ref) {
+    const ep = ref.episode ?? 1;
+    const epPadded = String(ep).padStart(2, "0");
+    const titleSlug = slugifyTitle(ref.titleQuery);
+    const seriesSlugs = [...new Set([
+            ref.baseSlug, `${ref.baseSlug}-bd`, ref.baseSlug.replace(/-bd$/, ""),
+            titleSlug, `${titleSlug}-bd`, titleSlug.replace(/-bd$/, ""),
+        ].filter(Boolean))];
+    const episodeSlugs = seriesSlugs.flatMap((slug) => [
+        `${slug}-episode-${epPadded}-subtitle-indonesia`,
+        ...(ep === 0 ? [`${slug}-episode-00-2-subtitle-indonesia`] : []),
+    ]);
+    for (const episodeSlug of [...new Set(episodeSlugs)]) {
+        try {
+            const servers = await mynimekuEpisodeServers(episodeSlug);
+            if (servers.length)
+                return servers;
+        }
+        catch { /* slug tebakan 404: lanjut */ }
+    }
+    /* Tebakan slug gagal: pencarian situs, cocokkan slug series. */
+    try {
+        const html = await fetchText(`https://www.mynimeku.com/search/${encodeURIComponent(ref.titleQuery).replace(/%20/g, "+")}/`, 10_000);
+        const candidates = [...new Set([...html.matchAll(/mynimeku\.com\/series\/([a-z0-9-]+)\//gi)].map((m) => m[1]))].map((slug) => ({ title: slug.replace(/-/g, " "), slug }));
+        const found = pickBest(ref, candidates);
+        if (found) {
+            return await mynimekuEpisodeServers(`${found.slug}-episode-${epPadded}-subtitle-indonesia`);
+        }
+    }
+    catch { /* pencarian gagal */ }
+    return [];
+}
+/* ---------- Sakunime (sub Indo) ----------
+ * Bos kasih 2026-12-19. Dari egress Keira 403 Cloudflare; dari
+ * Railway mungkin lolos. Struktur: /search/<q>/ -> /anime/hid~<slug>
+ * -> tautan watch/episode -> iframe embed. Gagal = [] (tidak
+ * mengganggu sumber lain). */
+async function sakunimeFallback(ref) {
+    const searchHtml = await fetchText(`https://sakunime.com/search/${encodeURIComponent(ref.titleQuery)}/`, 10_000);
+    const candidates = [...new Set([...searchHtml.matchAll(/sakunime\.com\/anime\/(hid~[a-z0-9-]+)/gi)].map((m) => m[1]))].map((slug) => ({ title: slug.replace(/^hid~/, "").replace(/-\d+$/, "").replace(/-/g, " "), slug }));
+    const found = pickBest(ref, candidates);
+    if (!found)
+        return [];
+    const detailHtml = await fetchText(`https://sakunime.com/anime/${found.slug}`, 10_000);
+    const ep = ref.episode ?? 1;
+    const watchLinks = [...new Set([...detailHtml.matchAll(/href=["']([^"']*(?:watch|episode)[^"']*)["']/gi)].map((m) => m[1]))];
+    const target = watchLinks.find((h) => new RegExp(`(?:ep(?:isode)?[-_=/]|[-_/])${ep}(?:[-_/&?]|$)`).test(h)) ||
+        (ref.isMovie ? watchLinks[0] : undefined);
+    if (!target)
+        return [];
+    const watchUrl = new URL(target.replace(/&#0?38;/g, "&"), "https://sakunime.com").toString();
+    const watchHtml = await fetchText(watchUrl, 10_000);
+    const root = parse(watchHtml);
+    const urls = root.querySelectorAll("iframe")
+        .map((f) => f.getAttribute("data-src") || f.getAttribute("src") || "")
+        .map((u) => u.trim())
+        .filter((u) => /^https?:\/\//i.test(u) && !/sakunime\.com/.test(u));
+    return [...new Set(urls)].slice(0, 4).map((url, i) => ({
+        label: `Sakunime • Video${urls.length > 1 ? ` ${i + 1}` : ""}`,
+        url,
+    }));
+}
+/* ---------- Oploverz.ch (mirror WP, sub Indo) ----------
+ * Bos kasih oploverz.org + oploverz.ch 2026-12-19: .org hanya
+ * landing, .ch situs episode WP pola slug Samehadaku, embed iframe
+ * + select.mirror base64. Tougen Nikko ep0 ada di sini. Play
+ * divalidasi sama seperti kandidat lain (bukan katalog saja). */
+async function oploverzChFallback(ref) {
+    const ep = ref.episode ?? 1;
+    const titleSlug = slugifyTitle(ref.titleQuery);
+    const bases = [...new Set([ref.baseSlug, titleSlug, `${titleSlug}-bd`, titleSlug.replace(/-bd$/, "")].filter(Boolean))];
+    const paths = bases.flatMap((b) => [
+        `/${b}-episode-${ep}-subtitle-indonesia/`,
+        ...(ref.isMovie ? [`/${b}-subtitle-indonesia/`, `/${b}-movie-subtitle-indonesia/`] : []),
+    ]);
+    for (const path of [...new Set(paths)]) {
+        try {
+            const html = await fetchText(`https://oploverz.ch${path}`, 10_000);
+            const root = parse(html);
+            const urls = [];
+            for (const f of root.querySelectorAll("iframe")) {
+                const u = (f.getAttribute("data-litespeed-src") || f.getAttribute("data-src") || f.getAttribute("src") || "").trim();
+                if (/^https?:\/\//i.test(u))
+                    urls.push(u);
+            }
+            for (const o of root.querySelectorAll("option")) {
+                const v = (o.getAttribute("value") || "").trim();
+                if (!v || v.length < 20)
+                    continue;
+                try {
+                    const decoded = Buffer.from(v, "base64").toString("utf-8");
+                    const m = decoded.match(/src=["']([^"']+)["']/i);
+                    if (m && /^https?:\/\//i.test(m[1]))
+                        urls.push(m[1].trim());
+                }
+                catch { /* bukan base64 */ }
+            }
+            const unique = [...new Set(urls)];
+            if (unique.length) {
+                return unique.slice(0, 4).map((url, i) => ({
+                    label: `Oploverz • Video${unique.length > 1 ? ` ${i + 1}` : ""}`,
+                    url,
+                }));
+            }
+        }
+        catch { /* slug 404: lanjut */ }
+    }
+    return [];
+}
 /* ---------- orkestrasi + cache/singleflight ---------- */
 const fallbackCache = new Map();
 const fallbackInflight = new Map();
@@ -481,7 +748,7 @@ export async function findFallbackServers(episodeId, title, excludeUrls) {
     }
     const work = (async () => {
         const ref = parseEpisodeRef(episodeId, title);
-        const sources = [anoboyFallback, otakudesuFallback, animekiidFallback, oploverzFallback];
+        const sources = [mynimekuFallback, anoboyFallback, otakudesuFallback, sakunimeFallback, oploverzChFallback, animekiidFallback, anichinFallback, oploverzFallback, anikuyaFallback];
         const settled = await Promise.allSettled(sources.map((fn) => withTimeout(fn(ref), SOURCE_BUDGET_MS)));
         const candidates = [];
         const seen = new Set();
@@ -501,8 +768,12 @@ export async function findFallbackServers(episodeId, title, excludeUrls) {
         const statuses = await validateEmbeds(candidates.map((c) => c.url));
         const usable = candidates
             .filter((c) => statuses.get(c.url) !== "dead")
-            .sort((a, b) => (statuses.get(a.url) === "alive" ? 0 : 1) -
-            (statuses.get(b.url) === "alive" ? 0 : 1));
+            .sort((a, b) => 
+        /* Anikuya sub Inggris selalu di belakang sumber Indo. */
+        (a.label.startsWith("Anikuya") ? 1 : 0) -
+            (b.label.startsWith("Anikuya") ? 1 : 0) ||
+            (statuses.get(a.url) === "alive" ? 0 : 1) -
+                (statuses.get(b.url) === "alive" ? 0 : 1));
         if (fallbackCache.size > 200)
             fallbackCache.clear();
         fallbackCache.set(episodeId, {

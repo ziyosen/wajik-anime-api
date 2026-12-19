@@ -92,11 +92,29 @@ async function readBodyCapped(res: Response, cap = 300_000): Promise<string> {
 
 async function probeEmbed(url: string): Promise<EmbedStatus> {
   const host = hostOf(url);
+  if (host === "players.myplayerku.my.id") {
+    /* MP4 MyNimeku: cukup verifikasi redirect ke file video; mengikuti
+       redirect penuh sering timeout dari egress server padahal di
+       browser Bos jalan. */
+    try {
+      const r = await fetch(url, {
+        headers: { "User-Agent": userAgent },
+        signal: AbortSignal.timeout(VALIDATE_TIMEOUT_MS),
+        redirect: "manual",
+      });
+      await r.body?.cancel().catch(() => undefined);
+      const loc = r.headers.get("location") || "";
+      if ((r.status === 301 || r.status === 302) && /\.mp4|googleapis\.com|myplayerku/.test(loc)) return "alive";
+      return r.ok ? "alive" : "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
   if (!host || !/^https?:\/\//i.test(url)) return "unknown";
   let res: Response;
   try {
     res = await fetch(url, {
-      headers: { "User-Agent": userAgent, Referer: "https://samehadaku.li/" },
+      headers: { "User-Agent": userAgent, Referer: "https://samehadaku.li/", Range: "bytes=0-1023" },
       signal: AbortSignal.timeout(VALIDATE_TIMEOUT_MS),
       redirect: "follow",
     });
@@ -127,6 +145,10 @@ async function probeEmbed(url: string): Promise<EmbedStatus> {
       (/frame-ancestors/.test(csp) && !/frame-ancestors[^;]*\*/.test(csp))) {
     await res.body?.cancel().catch(() => undefined);
     return "dead";
+  }
+  if ((res.headers.get("content-type") || "").startsWith("video/")) {
+    await res.body?.cancel().catch(() => undefined);
+    return "alive"; // MP4 langsung (MyNimeku myplayerku)
   }
   const body = await readBodyCapped(res);
   if (
@@ -659,6 +681,152 @@ async function anikuyaFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
     }));
 }
 
+
+/* ---------- MyNimeku (sub Indo, MP4 langsung) ----------
+ * Bos kasih 2026-12-19. Halaman episode WordPress:
+ * /episode/<slug>-episode-<NN>-subtitle-indonesia/, tombol server
+ * data-player-url ke players.myplayerku.my.id (public/drive/proxy)
+ * yang redirect ke MP4 sub Indo. Kelima movie gagal + Tougen Anki
+ * Nikko ep0 ada di sini. Slug series sering = slug judul (+-bd). */
+async function mynimekuEpisodeServers(episodeSlug: string): Promise<IFallbackServer[]> {
+  const html = await fetchText(`https://www.mynimeku.com/episode/${episodeSlug}/`, 10_000);
+  const root = parse(html) as unknown as HTMLElement;
+  const buttons = (root.querySelectorAll("[data-player-url]") as unknown as HTMLElement[])
+    .map((b) => ({
+      url: (b.getAttribute("data-player-url") || "").replace(/&#0?38;/g, "&").trim(),
+      host: (b.getAttribute("data-player-host") || "").trim(),
+      type: (b.getAttribute("data-player-type") || "").trim(),
+    }))
+    .filter((b) => /^https?:\/\//i.test(b.url));
+  const rank = (b: { host: string; type: string }) => {
+    const pref = ["public:CLOUD 480P", "public:DRIVE 480P", "private:PROXY 480P", "public:CLOUD 720P", "public:DRIVE 720P", "private:PROXY 720P"];
+    const i = pref.indexOf(`${b.type}:${b.host.toUpperCase()}`);
+    return i === -1 ? 99 : i;
+  };
+  return buttons
+    .sort((a, b) => rank(a) - rank(b))
+    .slice(0, 4)
+    .map((b) => ({ label: `MyNimeku • ${b.host || "Video"}`, url: b.url }));
+}
+
+async function mynimekuFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
+  const ep = ref.episode ?? 1;
+  const epPadded = String(ep).padStart(2, "0");
+  const titleSlug = slugifyTitle(ref.titleQuery);
+  const seriesSlugs = [...new Set([
+    ref.baseSlug, `${ref.baseSlug}-bd`, ref.baseSlug.replace(/-bd$/, ""),
+    titleSlug, `${titleSlug}-bd`, titleSlug.replace(/-bd$/, ""),
+  ].filter(Boolean))];
+  const episodeSlugs = seriesSlugs.flatMap((slug) => [
+    `${slug}-episode-${epPadded}-subtitle-indonesia`,
+    ...(ep === 0 ? [`${slug}-episode-00-2-subtitle-indonesia`] : []),
+  ]);
+  for (const episodeSlug of [...new Set(episodeSlugs)]) {
+    try {
+      const servers = await mynimekuEpisodeServers(episodeSlug);
+      if (servers.length) return servers;
+    } catch { /* slug tebakan 404: lanjut */ }
+  }
+  /* Tebakan slug gagal: pencarian situs, cocokkan slug series. */
+  try {
+    const html = await fetchText(
+      `https://www.mynimeku.com/search/${encodeURIComponent(ref.titleQuery).replace(/%20/g, "+")}/`,
+      10_000,
+    );
+    const candidates = [...new Set(
+      [...html.matchAll(/mynimeku\.com\/series\/([a-z0-9-]+)\//gi)].map((m) => m[1]!),
+    )].map((slug) => ({ title: slug.replace(/-/g, " "), slug }));
+    const found = pickBest(ref, candidates);
+    if (found) {
+      return await mynimekuEpisodeServers(
+        `${found.slug}-episode-${epPadded}-subtitle-indonesia`,
+      );
+    }
+  } catch { /* pencarian gagal */ }
+  return [];
+}
+
+/* ---------- Sakunime (sub Indo) ----------
+ * Bos kasih 2026-12-19. Dari egress Keira 403 Cloudflare; dari
+ * Railway mungkin lolos. Struktur: /search/<q>/ -> /anime/hid~<slug>
+ * -> tautan watch/episode -> iframe embed. Gagal = [] (tidak
+ * mengganggu sumber lain). */
+async function sakunimeFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
+  const searchHtml = await fetchText(
+    `https://sakunime.com/search/${encodeURIComponent(ref.titleQuery)}/`,
+    10_000,
+  );
+  const candidates = [...new Set(
+    [...searchHtml.matchAll(/sakunime\.com\/anime\/(hid~[a-z0-9-]+)/gi)].map((m) => m[1]!),
+  )].map((slug) => ({ title: slug.replace(/^hid~/, "").replace(/-\d+$/, "").replace(/-/g, " "), slug }));
+  const found = pickBest(ref, candidates);
+  if (!found) return [];
+  const detailHtml = await fetchText(`https://sakunime.com/anime/${found.slug}`, 10_000);
+  const ep = ref.episode ?? 1;
+  const watchLinks = [...new Set(
+    [...detailHtml.matchAll(/href=["']([^"']*(?:watch|episode)[^"']*)["']/gi)].map((m) => m[1]!),
+  )];
+  const target =
+    watchLinks.find((h) => new RegExp(`(?:ep(?:isode)?[-_=/]|[-_/])${ep}(?:[-_/&?]|$)`).test(h)) ||
+    (ref.isMovie ? watchLinks[0] : undefined);
+  if (!target) return [];
+  const watchUrl = new URL(target.replace(/&#0?38;/g, "&"), "https://sakunime.com").toString();
+  const watchHtml = await fetchText(watchUrl, 10_000);
+  const root = parse(watchHtml) as unknown as HTMLElement;
+  const urls = (root.querySelectorAll("iframe") as unknown as HTMLElement[])
+    .map((f) => f.getAttribute("data-src") || f.getAttribute("src") || "")
+    .map((u) => u.trim())
+    .filter((u) => /^https?:\/\//i.test(u) && !/sakunime\.com/.test(u));
+  return [...new Set(urls)].slice(0, 4).map((url, i) => ({
+    label: `Sakunime • Video${urls.length > 1 ? ` ${i + 1}` : ""}`,
+    url,
+  }));
+}
+
+
+/* ---------- Oploverz.ch (mirror WP, sub Indo) ----------
+ * Bos kasih oploverz.org + oploverz.ch 2026-12-19: .org hanya
+ * landing, .ch situs episode WP pola slug Samehadaku, embed iframe
+ * + select.mirror base64. Tougen Nikko ep0 ada di sini. Play
+ * divalidasi sama seperti kandidat lain (bukan katalog saja). */
+async function oploverzChFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
+  const ep = ref.episode ?? 1;
+  const titleSlug = slugifyTitle(ref.titleQuery);
+  const bases = [...new Set([ref.baseSlug, titleSlug, `${titleSlug}-bd`, titleSlug.replace(/-bd$/, "")].filter(Boolean))];
+  const paths = bases.flatMap((b) => [
+    `/${b}-episode-${ep}-subtitle-indonesia/`,
+    ...(ref.isMovie ? [`/${b}-subtitle-indonesia/`, `/${b}-movie-subtitle-indonesia/`] : []),
+  ]);
+  for (const path of [...new Set(paths)]) {
+    try {
+      const html = await fetchText(`https://oploverz.ch${path}`, 10_000);
+      const root = parse(html) as unknown as HTMLElement;
+      const urls: string[] = [];
+      for (const f of root.querySelectorAll("iframe") as unknown as HTMLElement[]) {
+        const u = (f.getAttribute("data-litespeed-src") || f.getAttribute("data-src") || f.getAttribute("src") || "").trim();
+        if (/^https?:\/\//i.test(u)) urls.push(u);
+      }
+      for (const o of root.querySelectorAll("option") as unknown as HTMLElement[]) {
+        const v = (o.getAttribute("value") || "").trim();
+        if (!v || v.length < 20) continue;
+        try {
+          const decoded = Buffer.from(v, "base64").toString("utf-8");
+          const m = decoded.match(/src=["']([^"']+)["']/i);
+          if (m && /^https?:\/\//i.test(m[1]!)) urls.push(m[1]!.trim());
+        } catch { /* bukan base64 */ }
+      }
+      const unique = [...new Set(urls)];
+      if (unique.length) {
+        return unique.slice(0, 4).map((url, i) => ({
+          label: `Oploverz • Video${unique.length > 1 ? ` ${i + 1}` : ""}`,
+          url,
+        }));
+      }
+    } catch { /* slug 404: lanjut */ }
+  }
+  return [];
+}
+
 /* ---------- orkestrasi + cache/singleflight ---------- */
 const fallbackCache = new Map<
   string,
@@ -682,7 +850,7 @@ export async function findFallbackServers(
   }
   const work = (async (): Promise<IFallbackServer[]> => {
     const ref = parseEpisodeRef(episodeId, title);
-    const sources = [anoboyFallback, otakudesuFallback, animekiidFallback, anichinFallback, oploverzFallback, anikuyaFallback];
+    const sources = [mynimekuFallback, anoboyFallback, otakudesuFallback, sakunimeFallback, oploverzChFallback, animekiidFallback, anichinFallback, oploverzFallback, anikuyaFallback];
     const settled = await Promise.allSettled(
       sources.map((fn) => withTimeout(fn(ref), SOURCE_BUDGET_MS)),
     );
