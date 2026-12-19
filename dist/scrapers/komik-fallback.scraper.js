@@ -1,0 +1,251 @@
+// Resolver komik lintas sumber: Komiku -> Komikindo -> Komikcast ->
+// Komikstation (urutan bisa digeser sumber yang diminta endpoint).
+//
+// Aturan audit 2026-12-19 (0/23 chapter terbaca):
+// - images kosong = GAGAL, lanjut sumber berikutnya (sebelumnya
+//   Komiku menjawab 200 images:[] dan fallback tidak pernah jalan).
+// - Host gambar terbukti mati (img.komiku.org koneksi putus,
+//   cdnkomiku.xyz 403, cdn.voratoon.com 403) TIDAK diterima sebagai
+//   sukses bila ada alternatif hidup; hanya jadi pilihan terakhir
+//   (ditandai deadImageHost:true) bila semua sumber lain gagal.
+// - Slug desimal: chapter-1.1 <-> chapter-1-1, prolog 0.1 <->
+//   chapter-00 (Komikindo) / chapter-00-1 (Komiku).
+// - Nomor chapter di judul halaman harus cocok dengan yang diminta
+//   (Komikindo /one-piece-chapter-1/ me-redirect ke Chapter 100;
+//   slug aslinya chapter-001) — tidak cocok = gagal, coba varian lain.
+// - Detail: genre/sinopsis kosong diisi dari sumber lain yang
+//   scoped (tabel genre Komiku, .genxed Komikindo, dt Genre
+//   Komikcast, .mgen Komikstation), chapters kosong = gagal.
+import komikuScraper from "./komiku.scraper.js";
+import komikindoScraper from "./komikindo.scraper.js";
+import komikcastScraper from "./komikcast.scraper.js";
+import komikstationScraper from "./komikstation.scraper.js";
+const ALL_SOURCES = ["komiku", "komikindo", "komikcast", "komikstation"];
+const DEAD_IMAGE_HOSTS = ["img.komiku.org", "cdnkomiku.xyz", "cdn.voratoon.com"];
+function orderedSources(preferred) {
+    if (!preferred)
+        return ALL_SOURCES;
+    return [preferred, ...ALL_SOURCES.filter((s) => s !== preferred)];
+}
+const isDeadHost = (url) => {
+    try {
+        const host = new URL(url).hostname.toLowerCase();
+        return DEAD_IMAGE_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+    }
+    catch {
+        return false;
+    }
+};
+/** Bersihkan gambar: encode spasi, buang banner GIF, buang host mati
+ *  bila masih ada gambar hidup, nomor ulang 1..N. */
+function cleanChapter(details) {
+    let images = (details.images || [])
+        .map((im) => ({ page: im.page, url: String(im.url || "").replace(/ /g, "%20") }))
+        .filter((im) => im.url.startsWith("http") &&
+        !/blogger\.googleusercontent\.com/i.test(im.url) &&
+        !/\.gif(\?|$)/i.test(im.url));
+    if (images.some((im) => !isDeadHost(im.url)))
+        images = images.filter((im) => !isDeadHost(im.url));
+    images.forEach((im, i) => {
+        im.page = i + 1;
+    });
+    return { ...details, images };
+}
+const chapterQuality = (d) => !d.images.length ? "empty" : d.images.every((im) => isDeadHost(im.url)) ? "dead" : "alive";
+export function parseChapterSlug(chapterSlug) {
+    const m = chapterSlug.match(/^(.+)-chapter-(\d+(?:[.-]\d+)?)$/);
+    if (!m)
+        return null;
+    return { prefix: m[1], numStr: m[2], chapter: Number(m[2].replace("-", ".")) };
+}
+/** Varian slug chapter per sumber (padding/desimal/prolog). */
+function chapterVariants(source, prefix, numStr, chapter) {
+    const slug = (n) => `${prefix}-chapter-${n}`;
+    let nums;
+    if (Number.isInteger(chapter)) {
+        const plain = String(chapter);
+        const pad2 = plain.padStart(2, "0");
+        const pad3 = plain.padStart(3, "0");
+        // Komikindo: padding dulu (chapter-1 bisa nyasar ke chapter-100).
+        nums =
+            source === "komikindo"
+                ? [pad3, pad2, plain, numStr]
+                : [numStr, plain, pad2, pad3];
+    }
+    else if (chapter === 0.1) {
+        nums =
+            source === "komikindo"
+                ? ["00", "0-1", "0.1", "00-1"]
+                : source === "komiku"
+                    ? ["00-1", "0.1", "0-1", "00"]
+                    : ["0-1", "0.1", "00", "00-1"];
+    }
+    else {
+        const dot = String(chapter);
+        const dash = dot.replace(".", "-");
+        nums = [dash, dot, numStr];
+    }
+    return [...new Set(nums.map(slug))];
+}
+/** Nomor chapter dari judul halaman; null bila tidak terbaca. */
+function titleChapter(title) {
+    const m = title.match(/chapter\s*0*(\d+(?:[.-]\d+)?)/i);
+    return m ? Number(m[1].replace("-", ".")) : null;
+}
+function chapterMatches(details, requested) {
+    const fromTitle = titleChapter(details.title || "");
+    if (fromTitle === null)
+        return true;
+    if (fromTitle === requested)
+        return true;
+    // Prolog: 0 / 0.1 adalah chapter yang sama di sumber-sumber ini.
+    return [0, 0.1].includes(fromTitle) && [0, 0.1].includes(requested);
+}
+async function fetchChapterFrom(source, chapterSlug) {
+    const parsed = parseChapterSlug(chapterSlug);
+    if (!parsed)
+        throw Object.assign(new Error("chapterSlug tidak dikenal"), { status: 400 });
+    if (source === "komikcast") {
+        const d = await komikcastScraper.getChapterImages(parsed.prefix, parsed.chapter);
+        return cleanChapter(d);
+    }
+    const scraper = source === "komiku"
+        ? komikuScraper
+        : source === "komikindo"
+            ? komikindoScraper
+            : komikstationScraper;
+    let lastError = null;
+    for (const variant of chapterVariants(source, parsed.prefix, parsed.numStr, parsed.chapter)) {
+        try {
+            const d = cleanChapter((await scraper.getChapterImages(variant)));
+            if (!chapterMatches(d, parsed.chapter)) {
+                lastError = new Error(`${source} ${variant} judul chapter tidak cocok (${d.title})`);
+                continue;
+            }
+            // Kembalikan slug yang diminta pemanggil, bukan varian internal.
+            return { ...d, chapterSlug, chapter: parsed.chapter };
+        }
+        catch (error) {
+            lastError = error;
+        }
+    }
+    throw lastError ?? new Error(`${source} chapter tidak ditemukan`);
+}
+export async function resolveChapterImages(chapterSlug, preferred) {
+    if (!parseChapterSlug(chapterSlug))
+        throw Object.assign(new Error("chapterSlug tidak dikenal"), { status: 400 });
+    let deadFallback = null;
+    const errors = [];
+    for (const source of orderedSources(preferred)) {
+        try {
+            const details = await fetchChapterFrom(source, chapterSlug);
+            const quality = chapterQuality(details);
+            if (quality === "alive")
+                return { details, source };
+            if (quality === "dead" && !deadFallback)
+                deadFallback = { details: { ...details, deadImageHost: true }, source };
+            errors.push(`${source}: images ${quality}`);
+        }
+        catch (error) {
+            errors.push(source);
+        }
+    }
+    if (deadFallback)
+        return deadFallback;
+    throw Object.assign(new Error(`Gambar chapter tidak tersedia dari sumber mana pun (${errors.join("; ")})`), { status: 404 });
+}
+/** Judul cocok dengan slug? (penjaga redirect fuzzy sumber) */
+function titleMatchesSlug(title, slug) {
+    const slugWords = slug
+        .replace(/^\d+-/, "")
+        .split("-")
+        .filter((w) => w && !["komik", "indo", "bahasa", "indonesia"].includes(w));
+    if (!slugWords.length)
+        return true;
+    const titleWords = new Set(title
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean));
+    const overlap = slugWords.filter((w) => titleWords.has(w)).length;
+    return overlap >= Math.ceil(slugWords.length / 2);
+}
+async function fetchDetailsFrom(source, slug) {
+    let details;
+    if (source === "komiku")
+        details = (await komikuScraper.getMangaDetails(slug));
+    else if (source === "komikcast")
+        details = (await komikcastScraper.getMangaDetails(slug));
+    else if (source === "komikstation")
+        details = (await komikstationScraper.getMangaDetails(slug));
+    else {
+        try {
+            details = (await komikindoScraper.getMangaDetails(slug));
+            if (!details.chapters?.length || !titleMatchesSlug(details.title, slug))
+                throw new Error("Komikindo detail langsung tidak cocok");
+        }
+        catch {
+            // Slug Komikindo sering berprefix id (454733-villain-to-kill):
+            // cari lalu ambil yang slugnya sama / berakhiran -<slug>.
+            const results = await komikindoScraper.search(slug.replace(/-/g, " "));
+            const hit = results.find((r) => r.slug === slug) ||
+                results.find((r) => r.slug.endsWith(`-${slug}`));
+            if (!hit)
+                throw new Error("Komikindo judul tidak ditemukan");
+            details = (await komikindoScraper.getMangaDetails(hit.slug));
+        }
+    }
+    if (!titleMatchesSlug(details.title || "", slug))
+        throw new Error(`${source} judul tidak cocok (${details.title})`);
+    return details;
+}
+const detailComplete = (d) => Boolean(d.chapters?.length && d.genres?.length && d.synopsis);
+export async function resolveMangaDetails(slug, preferred) {
+    let primary = null;
+    const errors = [];
+    for (const source of orderedSources(preferred)) {
+        if (primary && detailComplete(primary.details))
+            break;
+        let details;
+        try {
+            details = await fetchDetailsFrom(source, slug);
+        }
+        catch (error) {
+            errors.push(source);
+            continue;
+        }
+        if (!primary) {
+            // Chapters kosong = gagal sebagai sumber utama, tapi simpan
+            // untuk pengisi genre/sinopsis bila sumber lain juga kosong.
+            if (details.chapters?.length)
+                primary = { details, source };
+            else {
+                primary = { details, source };
+                errors.push(`${source}: chapters kosong`);
+                continue;
+            }
+        }
+        else {
+            // Isi field kosong primary dari sumber ini (scoped per judul).
+            const d = primary.details;
+            if (!d.genres?.length && details.genres?.length)
+                d.genres = details.genres;
+            if (!d.synopsis && details.synopsis)
+                d.synopsis = details.synopsis;
+            if (!d.poster && details.poster)
+                d.poster = details.poster;
+            for (const key of ["type", "status", "author"])
+                if (!d[key] && details[key])
+                    d[key] = details[key];
+            if (!d.chapters?.length && details.chapters?.length) {
+                d.chapters = details.chapters;
+                d.totalChapters = details.chapters.length;
+                primary.source = source;
+            }
+        }
+    }
+    if (primary && primary.details.chapters?.length)
+        return primary;
+    if (primary)
+        return primary;
+    throw Object.assign(new Error(`Detail komik tidak tersedia dari sumber mana pun (${errors.join("; ")})`), { status: 404 });
+}

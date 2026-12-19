@@ -29,28 +29,57 @@ const { baseUrl, mirrors, dataUrl } = anichinConfig;
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-/* Fallback antar-mirror: .com.co -> .moe (pola slug sama untuk
-   search/episode; series .moe redirect ke home = dianggap gagal). */
+const MOE = "https://anichin.moe";
+const COM = "https://anichin.com.co";
+
+function notFound(message: string): Error {
+  return Object.assign(new Error(message), { status: 404 });
+}
+
+/** Fetch satu mirror; kembalikan HTML + pathname final (sesudah redirect). */
+async function fetchPage(
+  mirror: string,
+  pathname: string,
+): Promise<{ html: string; finalPath: string }> {
+  const url = new URL(pathname, mirror);
+  const r = await fetch(url, {
+    headers: { "User-Agent": UA },
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!r.ok) throw new Error(`Anichin HTTP ${r.status} untuk ${url}`);
+  const html = await r.text();
+  if (!html.trim()) throw new Error(`Anichin halaman kosong untuk ${url}`);
+  return { html, finalPath: new URL(r.url).pathname };
+}
+
+const normPath = (p: string) => (p.endsWith("/") ? p : p + "/");
+
+/**
+ * Fetch halaman detail/episode dengan validasi slug final:
+ * redirect ke slug lain (mis. soul-land-season-2 -> ...-live-action,
+ * the-first-order -> ...-season-2) atau ke home (.moe path tak
+ * dikenal) = TIDAK KETEMU di mirror ini, bukan halaman yang diminta.
+ */
+async function fetchStrict(
+  mirror: string,
+  pathname: string,
+): Promise<string> {
+  const { html, finalPath } = await fetchPage(mirror, pathname);
+  if (normPath(finalPath) !== normPath(pathname))
+    throw notFound(`Anichin ${pathname} redirect ke ${finalPath}`);
+  return html;
+}
+
+/* Fallback antar-mirror untuk katalog/genre/jadwal/search. */
 async function fetchHTML(pathname: string): Promise<string> {
   let lastError: unknown = null;
   for (const mirror of mirrors) {
     try {
-      const url = new URL(pathname, mirror);
-      const r = await fetch(url, {
-        headers: { "User-Agent": UA },
-        signal: AbortSignal.timeout(30000),
-      });
-      if (!r.ok) throw new Error(`Anichin HTTP ${r.status} untuk ${url}`);
+      const { html, finalPath } = await fetchPage(mirror, pathname);
       // Mirror .moe me-redirect path tak dikenal ke home (200):
       // itu kegagalan, bukan halaman yang diminta.
-      if (
-        pathname !== "/" &&
-        !pathname.startsWith("/?") &&
-        new URL(r.url).pathname === "/"
-      )
+      if (pathname !== "/" && !pathname.startsWith("/?") && finalPath === "/")
         throw new Error("Anichin mirror redirect ke home");
-      const html = await r.text();
-      if (!html.trim()) throw new Error(`Anichin halaman kosong untuk ${url}`);
       return html;
     } catch (err) {
       // Error HTTP asli (mis. 404 genre) jangan tertimpa error
@@ -81,8 +110,13 @@ async function fetchSeriesFromSpace(slug: string): Promise<IAnichinAnimeDetails>
       return Object.fromEntries(Object.entries(item).map(([k, x]) => [k, resolve(x, depth + 1)]));
     return item;
   };
-  const anime = resolve(data[0])?.anime;
-  if (!anime?.title) throw new Error("Anichin space: series tidak ketemu");
+  const root = resolve(data[0]);
+  const anime = root?.anime;
+  if (!anime?.title) throw notFound("Anichin space: series tidak ketemu");
+  // Slug final space harus slug yang diminta (anti redirect diam-diam).
+  const spaceSlug = root?.slug ?? anime.slug;
+  if (spaceSlug && String(spaceSlug) !== slug)
+    throw notFound(`Anichin space: slug ${spaceSlug} != ${slug}`);
   const episodes = (Array.isArray(anime.all_episodes) ? anime.all_episodes : [])
     .map((ep: any) => ({
       episode: Number(ep.episode) || 0,
@@ -128,13 +162,19 @@ async function resolveEmbed(iframeSrc: string): Promise<IAnichinStream | null> {
       formats: res.formats,
       videoId: null,
       embedTitle: null,
-      embedUrl: null,
+      // Embed asli: jalur putar utama UI (HLS ok.ru 400 di Origin lain).
+      embedUrl: iframeSrc,
       hlsStatus: res.hlsStatus,
       hlsContentType: res.hlsContentType,
       manifestVerified: res.hlsStatus === 200,
     };
   }
-  if (iframeSrc.includes("dailymotion.com/player")) {
+  // Dailymotion langsung (geo/www) maupun lewat player nunadrama
+  // (label "Dailymotion" di .moe; video=<id Dailymotion>).
+  if (
+    iframeSrc.includes("dailymotion.com/") ||
+    iframeSrc.includes("player.nunadrama.")
+  ) {
     const res = await resolveDailymotion(iframeSrc);
     if (!res.hlsUrl) return null;
     return {
@@ -156,32 +196,125 @@ async function resolveEmbed(iframeSrc: string): Promise<IAnichinStream | null> {
   return null;
 }
 
+const isBoilerplateSynopsis = (s: string | null) =>
+  !s || /^tonton streaming/i.test(s) || /tersedia dalam beberapa kualitas/i.test(s);
+
+/**
+ * Detail slug persis: .moe /<slug>/ (episode lengkap, sinopsis
+ * boilerplate) + .com.co /series/<slug>/ (episode terpotong,
+ * sinopsis asli) paralel, keduanya validasi slug final redirect.
+ * Gabung: episode terbanyak menang, sinopsis non-boilerplate menang.
+ * null bila dua-duanya tidak ketemu.
+ */
+async function fetchDetailExact(
+  slug: string,
+): Promise<IAnichinAnimeDetails | null> {
+  const [moe, com] = await Promise.allSettled([
+    fetchStrict(MOE, `/${slug}/`).then((html) =>
+      anichinParser.parseAnimeDetails(html, slug),
+    ),
+    fetchStrict(COM, `/series/${slug}/`).then((html) =>
+      anichinParser.parseAnimeDetails(html, slug),
+    ),
+  ]);
+  const found = [moe, com]
+    .filter(
+      (r): r is PromiseFulfilledResult<IAnichinAnimeDetails> =>
+        r.status === "fulfilled" && r.value.title !== slug,
+    )
+    .map((r) => r.value);
+  if (!found.length) return null;
+  const primary = [...found].sort(
+    (a, b) => b.episodes.length - a.episodes.length,
+  )[0]!;
+  const other = found.find((d) => d !== primary);
+  if (!other) return primary;
+  const synopsis = [primary.synopsis, other.synopsis]
+    .filter((s): s is string => !!s)
+    .sort(
+      (a, b) =>
+        Number(isBoilerplateSynopsis(a)) - Number(isBoilerplateSynopsis(b)) ||
+        b.length - a.length,
+    )[0] ?? null;
+  return {
+    ...primary,
+    synopsis,
+    poster: primary.poster ?? other.poster,
+    status: primary.status ?? other.status,
+    genres: [...new Set([...primary.genres, ...other.genres])],
+  };
+}
+
+/**
+ * Slug katalog kadang terpotong (renegade-immortal-movie) atau
+ * beda akhiran dari slug detail asli. Cari di .moe (slug polos,
+ * murni donghua), terima hanya kandidat prefix kuat:
+ * kandidat == slug, kandidat diawali slug-, atau slug diawali
+ * kandidat-. Urutan hasil search dipertahankan (terbaru dulu).
+ */
+async function searchSlugFallback(slug: string): Promise<string | null> {
+  const keyword = slug.replace(/-/g, " ");
+  for (const mirror of [MOE, COM]) {
+    try {
+      const { html } = await fetchPage(
+        mirror,
+        `/?s=${encodeURIComponent(keyword)}`,
+      );
+      const hit = anichinParser
+        .parseSearchResults(html)
+        .find(
+          (c) =>
+            c.slug !== slug &&
+            (c.slug.startsWith(slug + "-") || slug.startsWith(c.slug + "-")),
+        );
+      if (hit) return hit.slug;
+    } catch {
+      // lanjut mirror berikutnya
+    }
+  }
+  return null;
+}
+
 const anichinScraper = {
-  /** GET /?s=<keyword> */
+  /** GET /?s=<keyword> — .moe dulu (murni donghua, slug katalog). */
   async search(keyword: string): Promise<IAnichinSearchCard[]> {
-    const html = await fetchHTML(`/?s=${encodeURIComponent(keyword)}`);
-    return anichinParser.parseSearchResults(html);
+    for (const mirror of [MOE, COM]) {
+      try {
+        const { html } = await fetchPage(
+          mirror,
+          `/?s=${encodeURIComponent(keyword)}`,
+        );
+        const results = anichinParser.parseSearchResults(html);
+        if (results.length) return results;
+      } catch {
+        // lanjut mirror berikutnya
+      }
+    }
+    return [];
   },
 
-  /** GET /series/<slug>/ — semua episode dalam satu halaman. */
+  /**
+   * Detail series: slug persis (.moe+.com.co) -> space -> search
+   * prefix. Tidak ketemu di mana pun = 404 jujur, bukan 500.
+   */
   async getSeriesDetails(slug: string): Promise<IAnichinAnimeDetails> {
-    let wpDetails: IAnichinAnimeDetails | null = null;
+    const exact = await fetchDetailExact(slug);
+    if (exact?.episodes.length) return exact;
     try {
-      const html = await fetchHTML(`/series/${slug}/`);
-      wpDetails = anichinParser.parseAnimeDetails(html, slug);
-      if (wpDetails.episodes.length) return wpDetails;
+      const space = await fetchSeriesFromSpace(slug);
+      if (space.episodes.length) return space;
     } catch {
-      wpDetails = null;
+      // lanjut search fallback
     }
-    try {
-      return await fetchSeriesFromSpace(slug);
-    } catch (err) {
-      // Series upcoming/baru: halaman WP asli tapi .eplister
-      // masih kosong di sumber — kembalikan detail apa adanya
-      // (episodes: []) daripada 500.
-      if (wpDetails && wpDetails.title !== slug) return wpDetails;
-      throw err;
+    const altSlug = await searchSlugFallback(slug);
+    if (altSlug) {
+      const alt = await fetchDetailExact(altSlug);
+      if (alt?.episodes.length) return alt; // slug = slug ter-resolve
     }
+    // Series upcoming/baru: halaman asli tapi .eplister kosong —
+    // kembalikan apa adanya (episodes: []) daripada error.
+    if (exact) return exact;
+    throw notFound(`Anichin series ${slug} tidak ditemukan`);
   },
 
 
@@ -295,76 +428,147 @@ const anichinScraper = {
   },
 
   /**
-   * GET /<slug>-episode-<NN>-subtitle-indonesia/ + resolve stream.
-   * Coba tiap iframe/server sampai ada stream (OK.ru utama,
-   * Dailymotion kedua — urutan mengikuti kemunculan di halaman).
+   * Episode + stream. Jalur coba (semua validasi slug final):
+   * 1. Tebakan pola langsung di .moe lalu .com.co:
+   *    -episode-<NN>-subtitle-indonesia/, movie (ep1)
+   *    -<slug>-subtitle-indonesia/ & -movie-subtitle-indonesia/,
+   *    -episode-<NN>/ tanpa suffix.
+   * 2. URL episode asli dari .eplister detail (prefix bisa beda:
+   *    wu-geng-ji-season-3 -> wu-geng-ji-iii-episode-01/).
+   * Server: mirror .moe base64 sudah jadi iframeSrc di parser;
+   * server /v/N/ .com.co yang belum punya iframeSrc diambil dari
+   * halaman servernya, gagal -> isi iframe langsung. Stream:
+   * coba SEMUA kandidat iframe sebelum menyerah null.
    */
   async getEpisodeDetails(
     slug: string,
     episode: number,
   ): Promise<IAnichinEpisodeDetails> {
     const epNum = String(episode).padStart(2, "0");
-    let url = `/${slug}-episode-${epNum}-subtitle-indonesia/`;
-    let html: string;
-    try {
-      html = await fetchHTML(url);
-    } catch {
-      // Prefix episode bisa beda dari slug series: ambil URL
-      // episode asli dari .eplister halaman series.
-      const seriesHtml = await fetchHTML(`/series/${slug}/`);
-      const ref = anichinParser
-        .parseEpisodeList(seriesHtml, slug)
-        .find((e) => e.episode === episode);
-      if (!ref)
-        throw Object.assign(
-          new Error(`Anichin episode ${episode} tidak ditemukan`),
-          { status: 404 },
-        );
-      url = new URL(ref.url).pathname;
-      html = await fetchHTML(url);
-    }
-    const parsed = anichinParser.parseEpisodePage(
-      html,
-      slug,
-      episode,
-      `${baseUrl}${url}`,
-    );
+    const guesses = [
+      `/${slug}-episode-${epNum}-subtitle-indonesia/`,
+      ...(episode === 1
+        ? [`/${slug}-subtitle-indonesia/`, `/${slug}-movie-subtitle-indonesia/`]
+        : []),
+      `/${slug}-episode-${epNum}/`,
+      ...(epNum !== String(episode) ? [`/${slug}-episode-${episode}/`] : []),
+    ];
 
-    // Kandidat iframe: langsung dari halaman episode dulu, lalu
-    // dari tiap halaman server /v/N/ (isinya iframe yang sama).
-    const candidates: string[] = extractIframes(html);
-    const servers = parsed.servers.map((s) => ({ ...s }));
-    for (const server of servers) {
-      if (!server.serverPageUrl) continue;
+    type EpisodePage = { html: string; url: string; slug: string };
+    const holder: { page: EpisodePage | null; empty: EpisodePage | null } = {
+      page: null,
+      empty: null,
+    };
+    const tryPage = async (mirror: string, pathname: string, pageSlug: string) => {
       try {
-        const serverHtml = await fetchHTML(
-          new URL(server.serverPageUrl, baseUrl).pathname,
-        );
-        for (const src of extractIframes(serverHtml)) {
-          if (!candidates.includes(src)) candidates.push(src);
-          if (!server.iframeSrc) server.iframeSrc = src;
+        const html = await fetchStrict(mirror, pathname);
+        const parsed = anichinParser.parseEpisodePage(html, pageSlug, episode, mirror + pathname);
+        const candidate = { html, url: mirror + pathname, slug: pageSlug };
+        if (parsed.servers.some((sv) => sv.iframeSrc || sv.serverPageUrl)) {
+          holder.page = candidate;
+          return true;
         }
+        holder.empty ??= candidate; // halaman ada tapi sumber kosong
       } catch {
-        // Halaman server mati — lanjut ke server berikutnya.
-        continue;
+        // tidak ketemu di mirror/pola ini — lanjut
       }
-    }
-    // Isi iframeSrc server yang tidak punya halaman /v/N/ (iframe langsung).
-    for (const server of servers) {
-      if (!server.iframeSrc && server.serverPageUrl === null) {
-        server.iframeSrc = candidates[0] ?? null;
-      }
-    }
+      return false;
+    };
 
+    // Fase 1: tebakan .moe (mirror episode terlengkap; biasanya
+    // langsung kena 1 fetch). Fase 2: URL asli dari detail.
+    // Fase 3: tebakan .com.co. Urutan ini menghindari 8 fetch
+    // tebakan gagal berurutan pada prefix-episode beda/movie.
+    for (const pathname of guesses) {
+      if (await tryPage(MOE, pathname, slug)) break;
+    }
+    if (!holder.page) {
+      // Prefix episode bisa beda dari slug series / slug terpotong:
+      // ambil URL asli dari daftar episode detail ter-resolve.
+      const detail = await this.getSeriesDetails(slug).catch(() => null);
+      const ref = detail?.episodes.find((e) => e.episode === episode);
+      if (ref && detail) {
+        const refUrl = new URL(ref.url);
+        const mirror = refUrl.origin === COM ? COM : MOE;
+        await tryPage(mirror, refUrl.pathname, detail.slug);
+        if (!holder.page) {
+          const other = mirror === MOE ? COM : MOE;
+          await tryPage(other, refUrl.pathname, detail.slug);
+        }
+      }
+    }
+    if (!holder.page) {
+      for (const pathname of guesses) {
+        if (await tryPage(COM, pathname, slug)) break;
+      }
+    }
+    const foundPage = holder.page ?? holder.empty;
+    if (!foundPage)
+      throw notFound(`Anichin episode ${episode} dari ${slug} tidak ditemukan`);
+
+    const parsed = anichinParser.parseEpisodePage(
+      foundPage.html,
+      foundPage.slug,
+      episode,
+      foundPage.url,
+    );
+    const directIframes = extractIframes(foundPage.html);
+    const servers = parsed.servers.map((sv) => ({ ...sv }));
+    // Server /v/N/ tanpa iframeSrc: ambil dari halaman servernya.
+    for (const server of servers) {
+      if (server.iframeSrc || !server.serverPageUrl) continue;
+      try {
+        const serverUrl = new URL(server.serverPageUrl, baseUrl);
+        const serverHtml = await fetchStrict(
+          serverUrl.origin === COM ? COM : MOE,
+          serverUrl.pathname,
+        );
+        const used = new Set(servers.map((sv) => sv.iframeSrc).filter(Boolean));
+        server.iframeSrc =
+          extractIframes(serverHtml).find((src) => !used.has(src)) ??
+          extractIframes(serverHtml)[0] ??
+          null;
+      } catch {
+        // Halaman server mati — diisi iframe langsung di bawah.
+      }
+    }
+    // Tetap kosong walau serverPageUrl ada: pakai iframe langsung.
+    for (const server of servers) {
+      if (!server.iframeSrc) server.iframeSrc = directIframes[0] ?? null;
+    }
+    // Dedupe iframeSrc sama untuk pemilih server UI.
+    const seen = new Set<string>();
+    const deduped = servers.filter((sv) => {
+      if (!sv.iframeSrc) return true;
+      if (seen.has(sv.iframeSrc)) return false;
+      seen.add(sv.iframeSrc);
+      return true;
+    });
+
+    // Urutan keandalan embed (terverifikasi 2026-12-19): OK.ru
+    // 200, Dailymotion asli, host lain, nunadrama terakhir
+    // (404/403 — labelnya "Dailymotion" tapi player-nya mati).
+    const rank = (src: string | null) =>
+      !src ? 8
+      : src.includes("ok.ru/") ? 0
+      : src.includes("dailymotion.com/") ? 1
+      : src.includes("player.nunadrama.") ? 9
+      : 5;
+    deduped.sort((a, b) => rank(a.iframeSrc) - rank(b.iframeSrc));
+
+    // Coba semua mirror/kandidat sebelum stream null.
+    const candidates = [
+      ...new Set([
+        ...deduped.map((sv) => sv.iframeSrc).filter((x): x is string => !!x),
+        ...directIframes,
+      ]),
+    ];
     let stream: IAnichinStream | null = null;
     for (const src of candidates) {
-      const resolved = await resolveEmbed(src);
-      if (resolved) {
-        stream = resolved;
-        break;
-      }
+      stream = await resolveEmbed(src).catch(() => null);
+      if (stream) break;
     }
-    return { ...parsed, servers, stream };
+    return { ...parsed, servers: deduped, stream };
   },
 };
 

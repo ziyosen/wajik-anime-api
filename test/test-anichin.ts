@@ -61,8 +61,9 @@ console.log("== FIXTURE: parseAnimeDetails (series-toh) ==");
 const toh = anichinParser.parseAnimeDetails(read(join(fix, "anichin-series-toh.html")), "tales-of-herding-gods");
 check("toh title", toh.title.toLowerCase().includes("tales of herding gods"), toh.title);
 check("toh status Ongoing", toh.status === "Ongoing", String(toh.status));
-check("toh 82 episode", toh.episodes.length === 82, `${toh.episodes.length} ep`);
-check("toh episode 33-114", toh.episodes[0]?.episode === 33 && toh.episodes[81]?.episode === 114, `${toh.episodes[0]?.episode}-${toh.episodes[81]?.episode}`);
+// 114 ep: ep1-32 tanpa suffix -subtitle-indonesia kini ikut terbaca (2026-12-19).
+check("toh 114 episode", toh.episodes.length === 114, `${toh.episodes.length} ep`);
+check("toh episode 1-114", toh.episodes[0]?.episode === 1 && toh.episodes[113]?.episode === 114, `${toh.episodes[0]?.episode}-${toh.episodes[113]?.episode}`);
 
 console.log("== FIXTURE: parseEpisodePage (ep-dao5, OK.ru) ==");
 const ep5 = anichinParser.parseEpisodePage(
@@ -95,7 +96,7 @@ try {
     await fetchHTML("https://anichin.com.co/series/dao-of-the-bizarre-immortal/"),
     "dao-of-the-bizarre-immortal",
   );
-  check("live dao 3 episode", liveDao.episodes.length === 3, liveDao.episodes.map((e) => e.episode).join(","));
+  check("live dao episode ada ep5", liveDao.episodes.some((e) => e.episode === 5), liveDao.episodes.map((e) => e.episode).join(","));
   const liveEp5Html = await fetchHTML("https://anichin.com.co/dao-of-the-bizarre-immortal-episode-05-subtitle-indonesia/");
   const liveEp5 = anichinParser.parseEpisodePage(liveEp5Html, "dao-of-the-bizarre-immortal", 5, "https://anichin.com.co/dao-of-the-bizarre-immortal-episode-05-subtitle-indonesia/");
   const okruIframe = [...liveEp5Html.matchAll(/<iframe[^>]*(?:data-litespeed-src|src)="(https?:\/\/[^"]+)"/g)]
@@ -125,12 +126,11 @@ try {
   if (dmIframe) {
     const res = await resolveDailymotion(dmIframe);
     check("live dm metadata 200 + hls ada", !!res.hlsUrl && !!res.videoId, `video=${res.videoId} title=${res.embedTitle}`);
-    // Fallback embed player-side (wiring 2026-12-07, catatan Hermes):
-    // embedUrl selalu ada begitu videoId ketemu, terlepas dari
-    // status manifest — UI bisa memutar ini kalau hlsUrl 403.
+    // embedUrl = iframeSrc ASLI (konstruksi player.html 403,
+    // terbukti 2026-12-19) — UI embed-first memutar ini.
     check(
-      "live dm embedUrl fallback geo.dailymotion.com",
-      (res.embedUrl ?? "").startsWith(`https://geo.dailymotion.com/player.html?video=${res.videoId}`),
+      "live dm embedUrl = iframeSrc asli",
+      res.embedUrl === dmIframe,
       res.embedUrl ?? "-",
     );
     // Manifest Dailymotion 403 dari VM ini (dicatat apa adanya, BUKAN

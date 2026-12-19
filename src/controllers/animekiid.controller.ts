@@ -199,9 +199,11 @@ async function getAnimeDetails(animeId: string) {
   const info = parseSpe(root);
   const genreList: ReturnType<typeof genreCardFromSlug>[] = [];
 
-  root.querySelectorAll('a[href*="/genres/"]').forEach((a) => {
+  /* Genre hanya dari .genxed; sapuan sehalaman mengambil menu genre. */
+  const genreAnchors = root.querySelectorAll('.genxed a[href*="/genres/"]');
+  (genreAnchors.length ? genreAnchors : root.querySelectorAll('.spe a[href*="/genres/"]')).forEach((a) => {
     const href = a.getAttribute("href") || "";
-    const genreSlug = href.split("/genres/")[1]?.replace(/\/$/, "");
+    const genreSlug = href.split("/genres/")[1]?.split(/[/?#]/)[0]?.trim() || "";
     if (genreSlug && !genreList.some((genre) => genre.genreId === genreSlug)) {
       genreList.push(genreCardFromSlug(genreSlug));
     }
@@ -259,7 +261,8 @@ async function getAnimeDetails(animeId: string) {
 async function getEpisodeDetails(episodeId: string) {
   const slug = slugify(episodeId);
   const html = await getHTML(baseUrl, `/episode/${slug}/`);
-  const root = parse(html) as unknown as HTMLElement;
+  /* </IFRAME> kapital post lama dibuang node-html-parser; normalisasi dulu. */
+  const root = parse(html.replace(/<(\/?)iframe(?=[\s>])/gi, "<$1iframe")) as unknown as HTMLElement;
   const embedList = root
     .querySelectorAll("iframe")
     .map((frame) => frame.getAttribute("data-litespeed-src") || frame.getAttribute("data-src") || frame.getAttribute("src") || "")

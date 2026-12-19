@@ -1,5 +1,9 @@
 import type { Request, Response, NextFunction } from "express";
 import komikcastScraper from "@scrapers/komikcast.scraper.js";
+import {
+  resolveChapterImages,
+  resolveMangaDetails,
+} from "@scrapers/komik-fallback.scraper.js";
 import setPayload from "@helpers/setPayload.js";
 
 const SLUG = /^[a-z0-9][a-z0-9-]*$/i;
@@ -53,8 +57,11 @@ const komikcastController = {
 
   async getMangaDetails(req: Request, res: Response, next: NextFunction) {
     try {
-      const details = await komikcastScraper.getMangaDetails(slugParam(req.params.slug));
-      res.json(setPayload(res, { data: { details } }));
+      const { details, source } = await resolveMangaDetails(
+        slugParam(req.params.slug),
+        "komikcast",
+      );
+      res.json(setPayload(res, { data: { details, source } }));
     } catch (error) {
       next(error);
     }
@@ -65,8 +72,14 @@ const komikcastController = {
       const chapter = Number(req.params.chapter);
       if (!Number.isFinite(chapter) || chapter <= 0)
         throw Object.assign(new Error("Chapter tidak valid"), { status: 400 });
-      const details = await komikcastScraper.getChapterImages(slugParam(req.params.slug), chapter);
-      res.json(setPayload(res, { data: { details } }));
+      // Host gambar Komikcast yang mati (img.komiku.org/cdnkomiku.xyz)
+      // tidak diterima bila komiku/komikindo/komikstation punya
+      // alternatif hidup — resolver yang memutuskan.
+      const { details, source } = await resolveChapterImages(
+        `${slugParam(req.params.slug)}-chapter-${chapter}`,
+        "komikcast",
+      );
+      res.json(setPayload(res, { data: { details, source } }));
     } catch (error) {
       next(error);
     }

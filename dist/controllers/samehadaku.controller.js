@@ -27,16 +27,113 @@ function parseV2Servers(root) {
     return root.querySelectorAll("[data-embed]")
         .map((el) => {
         const label = textOf(el.querySelector("span")) || "Server";
-        const embedHtml = unescapeEmbedAttr(el.getAttribute("data-embed") || "");
-        const src = embedHtml.match(/src="([^"]+)"/)?.[1] || "";
+        const src = extractIframeSrc(el.getAttribute("data-embed") || "");
         return { label, url: src.trim() };
     })
         .filter((server) => server.url && !seen.has(server.url) && seen.add(server.url));
 }
 function parseV2DefaultEmbed(root) {
     const iframe = root.querySelector("#pembed iframe, .player-embed iframe");
-    const url = iframe?.getAttribute("src") || "";
+    const url = iframe?.getAttribute("data-litespeed-src") ||
+        iframe?.getAttribute("data-src") ||
+        iframe?.getAttribute("src") ||
+        "";
     return url && url !== "about:blank" ? url : "";
+}
+/* Post lama menutup iframe dengan </IFRAME> kapital; node-html-parser
+   membuang elemen itu sehingga server terlihat kosong. Normalisasi nama
+   tag iframe (buka+tutup) ke huruf kecil sebelum parse halaman episode. */
+function parseEpisodeHtml(html) {
+    return parse(html.replace(/<(\/?)iframe(?=[\s>])/gi, "<$1iframe"));
+}
+function extractIframeSrc(markup = "") {
+    const html = unescapeEmbedAttr(markup);
+    for (const attr of ["data-litespeed-src", "data-src", "src"]) {
+        const match = html.match(new RegExp(`(?<![-\\w])${attr}\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\s>]+))`, "i"));
+        const url = (match?.[1] || match?.[2] || match?.[3] || "").trim();
+        if (url && url !== "about:blank")
+            return url;
+    }
+    return "";
+}
+/* Dropdown mirror post lama: <select class="mirror"><option value="base64">
+   Label</option> — value-nya markup iframe ter-base64. Decode, ambil src. */
+function parseMirrorServers(root) {
+    const seen = new Set();
+    return root.querySelectorAll("select.mirror option")
+        .map((option) => {
+        const value = (option.getAttribute("value") || "").trim();
+        let url = "";
+        if (/^https?:\/\//i.test(value)) {
+            url = value;
+        }
+        else if (value) {
+            url = extractIframeSrc(value);
+            if (!url) {
+                try {
+                    url = extractIframeSrc(Buffer.from(value, "base64").toString("utf-8"));
+                }
+                catch {
+                    url = "";
+                }
+            }
+        }
+        return { label: textOf(option) || "Server", url: url.trim() };
+    })
+        .filter((server) => server.url && server.url !== "about:blank" && !seen.has(server.url) && seen.add(server.url));
+}
+/* Cadangan regex bila parser tetap kehilangan iframe #pembed. */
+function regexPembedEmbeds(html) {
+    const start = html.search(/id\s*=\s*["']pembed["']/i);
+    if (start < 0)
+        return [];
+    const segment = html.slice(start, start + 8000);
+    const urls = [];
+    for (const match of segment.matchAll(/<iframe\b[^>]*>/gi)) {
+        const url = extractIframeSrc(match[0]);
+        if (url && !urls.includes(url))
+            urls.push(url);
+    }
+    return urls;
+}
+/* sametv.online menjawab 403 + X-Frame-Options SAMEORIGIN: tidak bisa
+   di-iframe sama sekali, buang. Blogspot/blogger & filedon diprioritaskan. */
+function isBlockedEmbedHost(url) {
+    try {
+        const host = new URL(url).hostname.toLowerCase();
+        return host === "sametv.online" || host.endsWith(".sametv.online");
+    }
+    catch {
+        return /sametv\.online/i.test(url);
+    }
+}
+function embedRank(url) {
+    let host = "";
+    try {
+        host = new URL(url).hostname.toLowerCase();
+    }
+    catch {
+        host = url.toLowerCase();
+    }
+    if (host.includes("blogspot.") || host === "blogger.com" || host.endsWith(".blogger.com"))
+        return 0;
+    if (host.includes("filedon"))
+        return 1;
+    return 2;
+}
+function sortEmbedUrls(urls) {
+    return [...new Set(urls.filter((url) => url && url !== "about:blank" && !isBlockedEmbedHost(url)))]
+        .map((url, index) => ({ url, index }))
+        .sort((a, b) => embedRank(a.url) - embedRank(b.url) || a.index - b.index)
+        .map((item) => item.url);
+}
+function sortServers(servers) {
+    const seen = new Set();
+    return servers
+        .filter((s) => s.url && s.url !== "about:blank" && !isBlockedEmbedHost(s.url) && !seen.has(s.url) && seen.add(s.url))
+        .map((server, index) => ({ server, index }))
+        .sort((a, b) => embedRank(a.server.url) - embedRank(b.server.url) || a.index - b.index)
+        .map((item) => item.server);
 }
 /* Dekode serverId engine (riset 3 Des 2026):
    serverId = enrawr(`${post}-${nume}-${type}`) — Caesar shift +5 pada
@@ -70,8 +167,7 @@ function findV2ServerEmbed(root, triple) {
                 continue;
             if (strict && type !== triple.type)
                 continue;
-            const embedHtml = unescapeEmbedAttr(el.getAttribute("data-embed") || "");
-            const src = embedHtml.match(/src="([^"]+)"/)?.[1] || "";
+            const src = extractIframeSrc(el.getAttribute("data-embed") || "");
             if (!src.trim())
                 continue;
             return { label: textOf(el.querySelector("span")) || "Server", url: src.trim() };
@@ -91,7 +187,7 @@ async function getNativeServerUrl(serverId) {
     if (!triple)
         return null;
     const html = await getHTMLV2(`/?p=${triple.post}`);
-    const root = parse(html);
+    const root = parseEpisodeHtml(html);
     return findV2ServerEmbed(root, triple);
 }
 /* Pencarian Samehadaku native (riset lanjutan 2026-10-08):
@@ -440,14 +536,28 @@ async function getNativeAnimeDetails(animeId) {
     const info = parseSpe(root);
     const title = textOf(root.querySelector("h1.entry-title")) || decodeEntities(wpItem?.title?.rendered || "") || titleFromSlug(slug);
     const paragraphs = stripHtmlToParagraphs(wpItem?.content?.rendered || root.querySelector(".entry-content")?.outerHTML || "");
-    const genreList = wpItem ? genreListFromClasses(wpItem.class_list || []) : [];
-    if (!genreList.length) {
-        root.querySelectorAll('a[href*="/genres/"]').forEach((a) => {
-            const href = a.getAttribute("href") || "";
-            const genreSlug = href.split("/genres/")[1]?.replace(/\/$/, "");
-            if (genreSlug)
-                genreList.push(genreCardFromSlug(genreSlug));
-        });
+    /* Genre HANYA dari blok .genxed di detail ini. Menyapu semua
+       a[href*="/genres/"] sehalaman ikut mengambil menu/filter genre
+       (98 item ngawur). Dedupe per slug; label dari teks tautan. */
+    const genreList = [];
+    const seenGenreSlugs = new Set();
+    root.querySelectorAll('.genxed a[href*="/genres/"]').forEach((a) => {
+        const href = a.getAttribute("href") || "";
+        const genreSlug = href.split("/genres/")[1]?.split(/[/?#]/)[0]?.trim() || "";
+        if (!genreSlug || seenGenreSlugs.has(genreSlug))
+            return;
+        seenGenreSlugs.add(genreSlug);
+        const card = genreCardFromSlug(genreSlug);
+        const label = textOf(a);
+        genreList.push(label ? { ...card, title: label } : card);
+    });
+    if (!genreList.length && wpItem) {
+        for (const card of genreListFromClasses(wpItem.class_list || [])) {
+            if (seenGenreSlugs.has(card.genreId))
+                continue;
+            seenGenreSlugs.add(card.genreId);
+            genreList.push(card);
+        }
     }
     const episodeList = root
         .querySelectorAll(".epl-num")
@@ -873,7 +983,7 @@ const samehadakuController = {
                 html = await getHTMLV2(pathname);
                 activeBase = SAMEHADAKU_V2_URL;
             }
-            let root = parse(html);
+            const root = parseEpisodeHtml(html);
             let mirrorNote = activeBase === SAMEHADAKU_V2_URL ? "mirror v1.samehadaku.si" : "native samehadaku.li";
             const title = textOf(root.querySelector("h1.entry-title") || root.querySelector(".title h1") || root.querySelector("title"));
             const nav = {
@@ -883,26 +993,42 @@ const samehadakuController = {
             };
             /* LiteSpeed menaruh URL embed asli di data-litespeed-src dan
                menyisakan src="about:blank"; jangan laporkan placeholder itu
-               sebagai embed. */
-            const embedList = root
+               sebagai embed. Iframe post lama ditutup </IFRAME> kapital —
+               sudah dinormalisasi parseEpisodeHtml, regex #pembed jadi cadangan. */
+            let embedList = root
                 .querySelectorAll("#pembed iframe, .player-embed iframe")
                 .map((f) => f.getAttribute("data-litespeed-src") || f.getAttribute("data-src") || f.getAttribute("src") || "")
                 .map((url) => url.trim())
                 .filter((url) => url && url !== "about:blank");
-            const iframeEl = embedList[0] || "";
-            const serverList = root
+            if (!embedList.length)
+                embedList = regexPembedEmbeds(html);
+            const defaultFromPage = parseV2DefaultEmbed(root);
+            if (defaultFromPage && !embedList.includes(defaultFromPage))
+                embedList.unshift(defaultFromPage);
+            let serverList = root
                 .querySelectorAll(".serverlist li a, .servers li a, .server-option a")
                 .map((a) => ({
                 label: textOf(a),
                 url: a.getAttribute("href") || "",
             }))
                 .filter((s) => s.url);
+            const mergeServers = (servers) => {
+                for (const server of servers) {
+                    if (!serverList.some((s) => s.url === server.url))
+                        serverList.push(server);
+                    if (!embedList.includes(server.url))
+                        embedList.push(server.url);
+                }
+            };
+            /* Dropdown mirror post lama (select.mirror, value base64 iframe). */
+            mergeServers(parseMirrorServers(root));
             /* Fallback server mirror v1: tema v2 memuat server sebagai tombol
                [data-embed] (markup iframe ter-escape) tanpa tautan biasa.
                Dipakai juga untuk MEMPERKAYA episode .li yang cuma punya embed
                default tanpa daftar server (v2 biasanya punya server lebih banyak). */
             const v2Servers = parseV2Servers(root);
-            if (!v2Servers.length && (!serverList.length || embedList.length <= 1)) {
+            mergeServers(v2Servers);
+            if (!v2Servers.length && activeBase !== SAMEHADAKU_V2_URL && (!serverList.length || embedList.length <= 1)) {
                 /* v2 memakai slug alias: banyak episode .li berakhiran
                    "-subtitle-indonesia", di v2 akhiran itu dibuang. */
                 const v2Paths = [pathname];
@@ -912,14 +1038,15 @@ const samehadakuController = {
                 for (const v2Path of v2Paths) {
                     try {
                         const v2Html = await getHTMLV2(v2Path);
-                        const v2Root = parse(v2Html);
-                        const v2Extra = parseV2Servers(v2Root);
-                        for (const server of v2Extra) {
-                            if (!serverList.some((s) => s.url === server.url))
-                                serverList.push(server);
-                            if (!embedList.includes(server.url))
-                                embedList.push(server.url);
+                        const v2Root = parseEpisodeHtml(v2Html);
+                        const v2Extra = [...parseV2Servers(v2Root), ...parseMirrorServers(v2Root)];
+                        if (!embedList.length) {
+                            for (const url of regexPembedEmbeds(v2Html)) {
+                                if (!embedList.includes(url))
+                                    embedList.push(url);
+                            }
                         }
+                        mergeServers(v2Extra);
                         if (v2Extra.length) {
                             mirrorNote = "samehadaku.li + server mirror v1.samehadaku.si";
                             break;
@@ -930,19 +1057,11 @@ const samehadakuController = {
                     }
                 }
             }
-            if (v2Servers.length) {
-                serverList.push(...v2Servers);
-                for (const server of v2Servers) {
-                    if (!embedList.includes(server.url))
-                        embedList.push(server.url);
-                }
-                if (!iframeEl) {
-                    const withIframe = v2Servers.find((s) => s.url.includes("blogger.com") || s.url.includes("video.g"));
-                    const fallbackEmbed = parseV2DefaultEmbed(root) || withIframe?.url || v2Servers[0].url;
-                    if (fallbackEmbed)
-                        embedList.unshift(fallbackEmbed);
-                }
-            }
+            /* Urutan final: blogspot/blogger > filedon > lain; sametv.online
+               dibuang (403 + XFO SAMEORIGIN, tak bisa di-iframe). */
+            serverList = sortServers(serverList);
+            embedList = sortEmbedUrls(embedList);
+            const iframeEl = embedList[0] || "";
             const speReleased = parseSpe(root)["released on"] || "";
             const episodeDate = (root.querySelector(".headlist")?.text || "").match(/Eps\s+\d+\s*-\s*([A-Za-z]+\s+\d{1,2},\s+\d{4})/)?.[1] || "";
             const releasedOn = textOf(root.querySelector(".epxdate, .released, .lftinfo span em")) || episodeDate || speReleased;

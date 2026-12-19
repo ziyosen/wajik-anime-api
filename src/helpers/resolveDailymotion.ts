@@ -43,14 +43,16 @@ export async function resolveDailymotion(
     hlsStatus: null,
     hlsContentType: null,
   };
-  const vid = /[?&]video=([A-Za-z0-9]+)/.exec(embedUrl)?.[1];
+  const vid = /[?&]video=([A-Za-z0-9]+)/.exec(embedUrl)?.[1]
+    ?? /dailymotion\.com\/(?:embed\/video|video)\/([A-Za-z0-9]+)/.exec(embedUrl)?.[1];
   if (!vid) return empty;
   const res: IDailymotionResolution = {
     ...empty,
     videoId: vid,
-    // Embed player resmi Dailymotion — selalu ada begitu videoId
-    // ketemu, terlepas dari status manifest (403/200).
-    embedUrl: `https://geo.dailymotion.com/player.html?video=${vid}`,
+    // iframeSrc ASLI dari halaman episode (geo/nunadrama/dll).
+    // Konstruksi geo.dailymotion.com/player.html?video= terbukti
+    // 403 (2026-12-19) — jangan dibuat-buat.
+    embedUrl,
   };
   let meta: unknown;
   try {

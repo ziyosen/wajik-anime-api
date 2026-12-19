@@ -37,6 +37,10 @@ function decodeEntities(s) {
         .replace(/&lt;/g, "<")
         .replace(/&gt;/g, ">");
 }
+/** URL gambar: spasi -> %20. */
+function encodeImageUrl(url) {
+    return decodeEntities(url).trim().replace(/ /g, "%20");
+}
 /**
  * Normalisasi nomor chapter dari potongan href atau label.
  * "06" -> 6, "1-1" -> 1.1, "140-5" -> 140.5, "Chapter 410" -> 410.
@@ -57,7 +61,7 @@ export function normalizeChapterNumber(raw) {
 }
 /** Ambil nomor chapter dari href "...-chapter-<n>/" atau "...-chapter-<a>-<b>/". */
 function chapterNumberFromHref(href) {
-    const m = href.match(/-chapter-(\d+)(?:-(\d+))?\/*$/);
+    const m = href.match(/-chapter-(\d+)(?:[-.](\d+))?\/*$/);
     if (!m)
         return null;
     const whole = m[1];
@@ -101,7 +105,7 @@ export const komikuParser = {
             out.push({
                 title: decodeEntities(cleanText(titleRaw)),
                 slug,
-                poster: poster ? decodeEntities(poster) : null,
+                poster: poster ? encodeImageUrl(poster) : null,
                 url: `${baseUrl}/manga/${slug}/`,
                 type,
                 firstChapter,
@@ -158,8 +162,12 @@ export const komikuParser = {
         const author = html.match(/<tr><td>Author:<\/td><td>([^<]*)<\/td><\/tr>/)?.[1]?.trim() || null;
         const poster = html.match(/<meta property="og:image" content="([^"]+)"/)?.[1] ?? null;
         const synopsisRaw = html.match(/<p class="desc"[^>]*>([\s\S]{0,5000}?)<\/p>/)?.[1];
+        // Genre HANYA dari baris Genre tabel detail (.inftable >
+        // <tr><td>Genre:</td><td><ul class="genre">...), bukan semua
+        // tautan /genre/ sehalaman (rekomendasi di bawah ikut terbawa).
+        const genreRow = html.match(/<tr><td>Genre:<\/td><td>([\s\S]*?)<\/td><\/tr>/)?.[1] ?? "";
         const genres = [
-            ...html.matchAll(/<a href="\/genre\/[a-z0-9-]+\/"[^>]*>\s*<span>([^<]+)<\/span>/g),
+            ...genreRow.matchAll(/<a href="\/genre\/[a-z0-9-]+\/"[^>]*>\s*<span>([^<]+)<\/span>/g),
         ]
             .map((m) => m[1])
             .filter((g) => !!g)
@@ -173,7 +181,7 @@ export const komikuParser = {
             type,
             status,
             author: author ? decodeEntities(cleanText(author)) : null,
-            poster,
+            poster: poster ? encodeImageUrl(poster) : null,
             synopsis: synopsisRaw ? decodeEntities(cleanText(synopsisRaw)) : null,
             genres: [...new Set(genres)],
             totalChapters: chapters.length,
@@ -201,15 +209,24 @@ export const komikuParser = {
             const tag = m[0];
             if (!/klazy/.test(tag))
                 continue;
-            const url = tag.match(/data-src="(https:\/\/img\.komiku\.org\/[^"]+)"/)?.[1]
-                ?? tag.match(/src="(https:\/\/img\.komiku\.org\/[^"]+)"/)?.[1];
-            if (!url || seen.has(url))
+            // Host gambar bisa ganti (img.komiku.org terbukti mati
+            // 2026-12-19): terima host https apa pun di img.klazy,
+            // buang banner/logo/gif. Host mati disaring di controller
+            // (fallback sumber lain), bukan di parser.
+            const rawUrl = tag.match(/data-src="(https:\/\/[^"]+)"/)?.[1]
+                ?? tag.match(/src="(https:\/\/[^"]+)"/)?.[1];
+            if (!rawUrl)
+                continue;
+            const url = encodeImageUrl(rawUrl);
+            if (/logo|avatar|banner|icon/i.test(url) || /\.gif(\?|$)/i.test(url))
+                continue;
+            if (seen.has(url))
                 continue;
             seen.add(url);
             const idAttr = tag.match(/id="(\d+)"/)?.[1];
             images.push({
                 page: idAttr ? Number(idAttr) : images.length + 1,
-                url: decodeEntities(url),
+                url,
             });
         }
         images.sort((a, b) => a.page - b.page);

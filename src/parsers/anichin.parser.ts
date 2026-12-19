@@ -6,12 +6,17 @@
 // data out) sehingga gampang diuji tanpa HTTP: lihat test/test-anichin.ts.
 //
 // Pola URL yang dipakai Anichin:
-//   detail   : /series/<slug>/
+//   detail   : .moe /<slug>/ (katalog .moe slug polos, episode
+//              lengkap) dan .com.co /series/<slug>/ (episode sering
+//              terpotong, tapi sinopsis asli)
 //   episode  : /<slug>-episode-<NN>-subtitle-indonesia/  (NN 2 digit, 03/04/05;
-//              3 digit kalau >= 100, mis. 114)
+//              3 digit kalau >= 100, mis. 114), varian -episode-<NN>-tamat-/
+//              -end-/-subtitle-indonesia-2/, tanpa suffix /-episode-<NN>/,
+//              dan movie /<slug>-subtitle-indonesia/ (epl-num "Movie")
 //   pencarian: /?s=<keyword>
-//   server   : /<slug>-episode-<NN>-subtitle-indonesia/v/<N>/
-//   katalog  : /series/ (Daftar Donghua), /az-lists/?show=<huruf>
+//   server   : .com.co /<...>/v/<N>/; .moe option mirror value=base64
+//              HTML iframe (bukan URL)
+//   katalog  : .moe /anime/?type=Donghua|Movie
 
 import type {
   IAnichinAnimeDetails,
@@ -34,6 +39,7 @@ function cleanText(s: string): string {
 
 function decodeEntities(s: string): string {
   return s
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
     .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
     .replace(/&#039;|&#8217;/g, "'")
@@ -42,8 +48,21 @@ function decodeEntities(s: string): string {
     .replace(/&gt;/g, ">");
 }
 
+/** Absolutkan URL relatif .moe (poster/genre/episode). */
+function absolutize(u: string | null): string | null {
+  if (!u) return null;
+  const clean = decodeEntities(u);
+  if (clean.startsWith("//")) return "https:" + clean;
+  if (clean.startsWith("/")) return "https://anichin.moe" + clean;
+  return clean;
+}
+
 export const anichinParser = {
-  /** Kartu hasil pencarian `/?s=<keyword>`: article.bs > a.tip. */
+  /**
+   * Kartu hasil pencarian `/?s=<keyword>`: article.bs > a.tip.
+   * .moe href slug polos /<slug>/, .com.co /series/<slug>/.
+   * Kartu episode (slug -episode-/-subtitle-indonesia) dibuang.
+   */
   parseSearchResults(html: string): IAnichinSearchCard[] {
     const out: IAnichinSearchCard[] = [];
     const seen = new Set<string>();
@@ -52,23 +71,22 @@ export const anichinParser = {
     )) {
       const block = art[1];
       if (!block) continue;
-      const a = /<a href="https:\/\/anichin\.com\.co\/series\/([a-z0-9-]+)\/"[^>]*title="([^"]+)"[^>]*class="tip"/.exec(block)
-        ?? /<a href="https:\/\/anichin\.com\.co\/series\/([a-z0-9-]+)\/"[^>]*class="tip"[^>]*title="([^"]+)"/.exec(block);
+      const a = /<a href="(?:https:\/\/anichin\.(?:com\.co|moe))?\/(?:series\/)?([a-z0-9][a-z0-9-]*)\/"[^>]*title="([^"]+)"/.exec(block)
+        ?? /<a href="(?:https:\/\/anichin\.(?:com\.co|moe))?\/(?:series\/)?([a-z0-9][a-z0-9-]*)\/"[^>]*class="tip"/.exec(block);
       if (!a) continue;
       const slug = a[1];
-      const aTitle = a[2];
-      if (!slug || !aTitle) continue;
+      if (!slug || /-episode-\d|-subtitle-indonesia/.test(slug)) continue;
       if (seen.has(slug)) continue;
       seen.add(slug);
-      const img = /<img[^>]*(?:data-src|src)="(https:\/\/[^"]+)"[^>]*>/.exec(block)?.[1]
-        ?? /<img[^>]*src="(https:\/\/[^"]+)"[^>]*>/.exec(block)?.[1]
+      const img = /<img[^>]*data-src="([^"]+)"/.exec(block)?.[1]
+        ?? /<img[^>]*src="([^"]+)"/.exec(block)?.[1]
         ?? null;
       const h2 = /<h2[^>]*>([^<]+)<\/h2>/.exec(block)?.[1];
       out.push({
         slug,
-        poster: img && !img.startsWith("data:") ? img : null,
-        title: decodeEntities(cleanText(h2 ?? aTitle)),
-        url: `https://anichin.com.co/series/${slug}/`,
+        poster: img && !img.startsWith("data:") ? absolutize(img) : null,
+        title: decodeEntities(cleanText(h2 ?? a[2] ?? slug)),
+        url: `https://anichin.moe/${slug}/`,
       });
     }
     return out;
@@ -76,39 +94,74 @@ export const anichinParser = {
 
   /** Daftar episode dari seksi .eplister halaman series. */
   parseEpisodeList(html: string, slug: string): IAnichinEpisodeRef[] {
-    // Struktur nyata .eplister (2026-12-07):
-    // <a href=".../<slug>-episode-03-subtitle-indonesia/">
-    //   <div class="epl-num">03</div>
-    //   <div class="epl-title">... Episode 03 Subtitle Indonesia</div>
-    // Prefix episode TIDAK selalu = slug series: bisa beda akhiran
-    // (series "crowned-in-a-hundred-days-odfo", episode
-    // "crowned-in-a-hundred-days-...") dan bisa persen-terencode
-    // ("magical%e2%98%85explorer"). Jadi ambil semua tautan di
-    // dalam .eplister saja (otoritatif untuk series ini; tautan
-    // sidebar di luar seksi tidak ikut), tanpa syarat prefix.
+    // Struktur nyata .eplister (com.co + .moe, terverifikasi
+    // 2026-12-19): <a href="..."><div class="epl-num">03</div>
+    // <div class="epl-title">... Episode 03 ...</div>. href .moe
+    // relatif, .com.co absolut. Pola href bervariasi:
+    //   -episode-03-subtitle-indonesia/  -episode-42-tamat-subtitle-.../
+    //   -episode-14-end-subtitle-.../    -episode-01-subtitle-indonesia-2/
+    //   -episode-237-263-...-tamat-subtitle-.../  -episode-01/ (tanpa suffix)
+    //   movie: /<slug>-subtitle-indonesia/ dengan epl-num "Movie"
+    // Prefix episode TIDAK selalu = slug series. Jadi ambil semua
+    // tautan di dalam .eplister saja (otoritatif; sidebar di luar
+    // seksi tidak ikut), nomor dari .epl-num (otoritatif), fallback
+    // dari href. Movie = episode 1.
     const start = html.indexOf('class="eplister"');
-    const seg = start >= 0 ? html.slice(start, start + 400000) : "";
+    const seg = start >= 0 ? html.slice(start, start + 800000) : "";
     const end = seg.indexOf("</ul>");
     const scope = end > 0 ? seg.slice(0, end) : seg;
-    const eps: IAnichinEpisodeRef[] = [];
-    const seen = new Set<number>();
+    const byNum = new Map<number, IAnichinEpisodeRef & { score: number }>();
+    const add = (href: string, numRaw: string, labelRaw?: string) => {
+      const url = absolutize(href);
+      if (!url) return;
+      let num = Number.parseInt(numRaw, 10);
+      if (!Number.isFinite(num)) {
+        const fromHref = /-episode-(\d+)(?:[-/]|$)/.exec(href)?.[1];
+        if (fromHref) num = Number(fromHref);
+        else if (/movie/i.test(numRaw) || /-(?:movie-)?subtitle-indonesia(?:-\d+)?\/?$/.test(href)) num = 1;
+        else return;
+      }
+      if (num < 1) return;
+      // Duplikat nomor (mis. The First Order: S2 ep01/02 + S1
+      // ep01..16 dalam satu daftar): utamakan prefix href persis
+      // slug series (= season yang diminta), lalu prefix slug-.
+      const path = url.replace(/^https?:\/\/[^/]+/, "");
+      const prefix = path.replace(/^\//, "").replace(/-episode-\d+.*$/, "").replace(/\/$/, "");
+      const score = prefix === slug ? 2 : prefix.startsWith(slug + "-") ? 1 : 0;
+      const prev = byNum.get(num);
+      if (prev && prev.score >= score) return;
+      byNum.set(num, {
+        episode: num,
+        url,
+        label: labelRaw
+          ? decodeEntities(cleanText(labelRaw))
+          : num === 1 && /movie/i.test(numRaw)
+            ? "Movie"
+            : `Episode ${num}`,
+        score,
+      });
+    };
     for (const m of scope.matchAll(
-      /href="(https:\/\/anichin\.(?:com\.co|moe)\/[^"]+-episode-(\d+)-subtitle-indonesia\/)"/g,
+      /<a href="([^"]+)"[^>]*>\s*<div class="epl-num">([^<]*)<\/div>\s*<div class="epl-title">([^<]*)<\/div>/g,
     )) {
-      const num = Number(m[2]);
-      if (!m[1] || seen.has(num)) continue;
-      seen.add(num);
-      eps.push({ episode: num, url: m[1], label: `Episode ${num}` });
+      if (m[1]) add(m[1], m[2] ?? "", m[3]);
     }
-    // Label asli dari .epl-title bila ada.
-    for (const m of scope.matchAll(
-      /-episode-(\d+)-subtitle-indonesia\/"[^>]*>\s*<div class="epl-num">\d+<\/div>\s*<div class="epl-title">([^<]+)<\/div>/g,
-    )) {
-      const ep = eps.find((e) => e.episode === Number(m[1]));
-      if (ep && m[2]) ep.label = decodeEntities(cleanText(m[2]));
+    if (byNum.size === 0) {
+      // Fallback href saja (markup tanpa .epl-num/.epl-title).
+      for (const m of scope.matchAll(
+        /href="((?:https:\/\/anichin\.(?:com\.co|moe))?\/[^"]*?-episode-(\d+)(?:-[^"/]*)?\/?)"/g,
+      )) {
+        if (m[1] && m[2]) add(m[1], m[2]);
+      }
+      for (const m of scope.matchAll(
+        /href="((?:https:\/\/anichin\.(?:com\.co|moe))?\/[^"]*?-(?:movie-)?subtitle-indonesia(?:-\d+)?\/)"/g,
+      )) {
+        if (m[1] && !/-episode-\d/.test(m[1])) add(m[1], "Movie");
+      }
     }
-    eps.sort((a, b) => a.episode - b.episode);
-    return eps;
+    return [...byNum.values()]
+      .sort((a, b) => a.episode - b.episode)
+      .map(({ episode, url, label }) => ({ episode, url, label }));
   },
 
   /** Halaman series lengkap. Semua episode dalam satu halaman. */
@@ -119,15 +172,18 @@ export const anichinParser = {
       ?? slug;
     const status =
       html.match(/<b>Status:<\/b>\s*([A-Za-z]+)/)?.[1] ?? null;
-    const poster =
-      html.match(/<meta property="og:image" content="([^"]+)"/)?.[1] ?? null;
+    // og:image .moe relatif (/wp-content/...) — absolutkan.
+    const poster = absolutize(
+      html.match(/<meta property="og:image" content="([^"]+)"/)?.[1] ?? null,
+    );
     const synopsisRaw = html.match(
       /<div class="entry-content"[^>]*>([\s\S]{0,5000}?)<\/div>/i,
     )?.[1];
     // Genre ada di .genxed: <a href=".../genres/<slug>/" rel="tag">Label</a>
+    // (.moe href relatif /genres/<slug>/)
     const genxed = html.match(/<div class="genxed">([\s\S]*?)<\/div>/)?.[1] ?? "";
     const genres = [...genxed.matchAll(
-      /href="https:\/\/anichin\.com\.co\/genres\/[a-z0-9-]+\/" rel="tag">([^<]+)<\/a>/g,
+      /href="(?:https:\/\/anichin\.(?:com\.co|moe))?\/genres\/[a-z0-9-]+\/" rel="tag">([^<]+)<\/a>/g,
     )]
       .map((m) => m[1])
       .filter((g): g is string => !!g)
@@ -146,13 +202,20 @@ export const anichinParser = {
     };
   },
 
-  /** Halaman episode: iframe embed + dropdown server mirror (/v/N/). */
+  /**
+   * Halaman episode: iframe embed + dropdown server mirror.
+   * .com.co: option value = URL halaman server /v/N/.
+   * .moe: option value = base64 HTML iframe — decode, ambil src
+   * jadi iframeSrc (serverPageUrl null). Iframe langsung di
+   * halaman tetap dipakai mengisi server yang belum punya
+   * iframeSrc (server default) walau serverPageUrl ada.
+   */
   parseEpisodePage(html: string, slug: string, episode: number, url: string): Omit<IAnichinEpisodeDetails, "stream"> {
     const iframes: string[] = [];
     for (const m of html.matchAll(
-      /<iframe[^>]*(?:data-litespeed-src|src)="(https?:\/\/[^"]+)"/g,
+      /<iframe[^>]*(?:data-litespeed-src|src)="(https?:\/\/[^"]+)"/gi,
     )) {
-      const fSrc = m[1];
+      const fSrc = m[1] ? decodeEntities(m[1]) : null;
       if (!fSrc || fSrc === "about:blank") continue;
       if (!iframes.includes(fSrc)) iframes.push(fSrc);
     }
@@ -168,16 +231,41 @@ export const anichinParser = {
         const val = o[1];
         const lab = o[2];
         if (!val || !lab) continue; // "Select Video Server" (value kosong)
-        servers.push({ label: lab.trim(), serverPageUrl: val, iframeSrc: null });
+        if (/^https?:\/\//.test(val)) {
+          servers.push({ label: lab.trim(), serverPageUrl: val, iframeSrc: null });
+        } else {
+          const iframeSrc = decodeMirrorIframe(val);
+          if (iframeSrc)
+            servers.push({ label: lab.trim(), serverPageUrl: null, iframeSrc });
+        }
       }
     }
-    // Kalau tidak ada dropdown server, pakai iframe langsung.
-    if (servers.length === 0) {
-      for (const src of iframes) {
-        servers.push({ label: hostLabel(src), serverPageUrl: null, iframeSrc: src });
-      }
+    // Isi iframeSrc dari iframe langsung untuk server /v/N/ yang
+    // belum punya (yang pertama = server default yang sedang
+    // tampil); sisanya diisi scraper dari halaman servernya.
+    const used = new Set(servers.map((s) => s.iframeSrc).filter(Boolean));
+    for (const server of servers) {
+      if (server.iframeSrc) continue;
+      const direct = iframes.find((src) => !used.has(src));
+      if (!direct) break;
+      server.iframeSrc = direct;
+      used.add(direct);
     }
-    return { slug, episode, url, servers };
+    // Iframe langsung yang tidak terwakili mirror mana pun tetap
+    // jadi server (embed-first UI tidak boleh kehilangan sumber).
+    for (const src of iframes) {
+      if (!used.has(src))
+        servers.unshift({ label: hostLabel(src), serverPageUrl: null, iframeSrc: src });
+    }
+    // Dedupe iframeSrc sama (label pertama menang).
+    const seen = new Set<string>();
+    const deduped = servers.filter((s) => {
+      if (!s.iframeSrc) return true;
+      if (seen.has(s.iframeSrc)) return false;
+      seen.add(s.iframeSrc);
+      return true;
+    });
+    return { slug, episode, url, servers: deduped };
   },
   /**
    * Kartu katalog series: /series/?status=&type=&order= dan
@@ -306,6 +394,24 @@ function parseCards(html: string): IAnichinCard[] {
     });
   }
   return out;
+}
+
+/** Option mirror .moe: value base64 HTML iframe -> src iframe. */
+function decodeMirrorIframe(value: string): string | null {
+  let decoded: string;
+  try {
+    decoded = Buffer.from(value.replace(/\s+/g, ""), "base64").toString("utf-8");
+  } catch {
+    return null;
+  }
+  if (!/<iframe/i.test(decoded)) return null;
+  const src = /<iframe[^>]*\ssrc="([^"]+)"/i.exec(decoded)?.[1]
+    ?? /<iframe[^>]*\ssrc='([^']+)'/i.exec(decoded)?.[1]
+    ?? null;
+  if (!src) return null;
+  const clean = decodeEntities(src.trim());
+  if (clean.startsWith("//")) return "https:" + clean;
+  return /^https?:\/\//.test(clean) ? clean : null;
 }
 
 function hostLabel(src: string): string {

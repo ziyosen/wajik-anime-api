@@ -4,13 +4,16 @@
 // (terverifikasi 2026-12-07: series Dao + Tales of Herding Gods).
 //
 // Perbedaan utama vs Anoboy:
-// - Series di /series/<slug>/ (bukan /anime/<slug>/); daftar episode
-//   lengkap dalam satu halaman, tanpa pagination.
+// - Series .moe di /<slug>/ (slug katalog polos, episode lengkap),
+//   .com.co di /series/<slug>/ (episode terpotong, sinopsis asli);
+//   daftar episode satu halaman, tanpa pagination. Movie = 1
+//   episode (episode 1, label "Movie").
 // - Embed multi-HOST (OK.ru / Dailymotion), bukan multi-token satu
 //   host — stream-nya HLS (m3u8), bukan mp4 progresif.
-// - Server dropdown berisi URL halaman server /v/N/ (bukan base64);
-//   halaman server memuat iframe embed yang sama dengan halaman
-//   episode.
+// - Server dropdown .com.co berisi URL halaman server /v/N/;
+//   .moe berisi base64 HTML iframe (di-decode parser jadi
+//   iframeSrc). Embed iframeSrc adalah jalur putar utama UI;
+//   hlsUrl OK.ru segmennya 400 bila Origin bukan ok.ru.
 
 export interface IAnichinSearchCard {
   title: string;
@@ -55,10 +58,9 @@ export interface IAnichinStream {
   // Dailymotion saja: id video + judul dari metadata uploader.
   videoId: string | null;
   embedTitle: string | null;
-  // Dailymotion saja: URL embed player resmi (geo.dailymotion.com)
-  // sebagai fallback player-side kalau hlsUrl 403 dari egress
-  // server. hlsUrl HANYA player-side — server tidak pernah
-  // mengklaim manifest 200 kalau statusnya 403 (lihat hlsStatus).
+  // URL embed iframe ASLI dari halaman episode (iframeSrc sumber
+  // stream ini) — bukan konstruksi player.html (403). UI
+  // embed-first memakai ini + servers[].iframeSrc.
   embedUrl: string | null;
   // Hasil pengecekan manifest apa adanya — DICATAT, bukan disaring.
   // Dailymotion 403 dari VM ini (2026-12-06/07) tapi 200 dari

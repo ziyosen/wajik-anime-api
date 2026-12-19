@@ -1,15 +1,18 @@
 import type { Request, Response, NextFunction } from "express";
-import komikindoConfig from "@configs/komikindo.config.js";
-import komikindoParser from "@parsers/komikindo.parser.js";
+import komikindoScraper from "@scrapers/komikindo.scraper.js";
+import {
+  resolveChapterImages,
+  resolveMangaDetails,
+} from "@scrapers/komik-fallback.scraper.js";
 import setPayload from "@helpers/setPayload.js";
-import getHTML from "@helpers/getHTML.js";
 
-const { baseUrl } = komikindoConfig;
-const SLUG = /^[a-z0-9][a-z0-9-]*$/i;
+// Titik diizinkan untuk slug chapter desimal (chapter-1.1/0.1).
+const SLUG = /^[a-z0-9][a-z0-9.-]*$/i;
 
 function slugParam(value: unknown): string {
   const slug = String(value ?? "").trim();
-  if (!SLUG.test(slug)) throw Object.assign(new Error("Slug tidak valid"), { status: 400 });
+  if (!SLUG.test(slug) || slug.includes(".."))
+    throw Object.assign(new Error("Slug tidak valid"), { status: 400 });
   return slug;
 }
 
@@ -48,8 +51,8 @@ const komikindoController = {
     try {
       const q = String(req.query.q ?? "").trim();
       if (!q) throw Object.assign(new Error("Query ?q= wajib diisi"), { status: 400 });
-      const html = await getHTML(baseUrl, `/?s=${encodeURIComponent(q)}&post_type=wp-manga`);
-      res.json(setPayload(res, { data: { mangaList: komikindoParser.parseSearchResults(html) } }));
+      const mangaList = await komikindoScraper.search(q);
+      res.json(setPayload(res, { data: { mangaList, source: "komikindo" } }));
     } catch (error) {
       next(error);
     }
@@ -58,8 +61,8 @@ const komikindoController = {
   async getMangaDetails(req: Request, res: Response, next: NextFunction) {
     try {
       const slug = slugParam(req.params.slug);
-      const html = await getHTML(baseUrl, `/komik/${slug}/`);
-      res.json(setPayload(res, { data: { details: komikindoParser.parseMangaDetails(html, slug) } }));
+      const { details, source } = await resolveMangaDetails(slug, "komikindo");
+      res.json(setPayload(res, { data: { details, source } }));
     } catch (error) {
       next(error);
     }
@@ -68,10 +71,10 @@ const komikindoController = {
   async getChapterImages(req: Request, res: Response, next: NextFunction) {
     try {
       const chapterSlug = slugParam(req.params.chapterSlug);
-      const html = await getHTML(baseUrl, `/${chapterSlug}/`);
-      res.json(
-        setPayload(res, { data: { details: komikindoParser.parseChapterImages(html, chapterSlug) } })
-      );
+      // images kosong/host mati di Komikindo = lanjut fallback
+      // komiku/komikcast/komikstation (resolver bersama).
+      const { details, source } = await resolveChapterImages(chapterSlug, "komikindo");
+      res.json(setPayload(res, { data: { details, source } }));
     } catch (error) {
       next(error);
     }

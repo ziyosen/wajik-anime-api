@@ -33,7 +33,19 @@ export function serverCache(ttl?: number) {
     const originalJson = res.json.bind(res);
 
     res.json = (body: IPayload) => {
-      if (res.statusCode < 399) {
+      /* Episode tanpa server/embed sama sekali jangan di-cache: itu
+         kegagalan parse/sumber sesaat, bukan jawaban final — request
+         berikutnya harus mencoba lagi, bukan mengulang kekosongan
+         selama TTL. Sekalian cegah cache klien (clientCache global). */
+      const data = (body as { data?: { serverList?: unknown; embedList?: unknown } })?.data;
+      const emptyEpisode =
+        Array.isArray(data?.serverList) &&
+        Array.isArray(data?.embedList) &&
+        data.serverList.length === 0 &&
+        data.embedList.length === 0;
+      if (emptyEpisode) {
+        res.setHeader("Cache-Control", "no-store");
+      } else if (res.statusCode < 399) {
         lruCache.set(key, body, { ttl: newTTL });
       }
 

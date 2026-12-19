@@ -7,7 +7,10 @@
 import type { Request, Response, NextFunction } from "express";
 import komikuScraper from "@scrapers/komiku.scraper.js";
 import komikcastScraper from "@scrapers/komikcast.scraper.js";
-import komikstationScraper from "@scrapers/komikstation.scraper.js";
+import {
+  resolveChapterImages,
+  resolveMangaDetails,
+} from "@scrapers/komik-fallback.scraper.js";
 import setPayload from "@helpers/setPayload.js";
 
 /* Katalog komik dilayani Komikcast: Komiku (komiku.org +
@@ -186,20 +189,13 @@ const komikuController = {
 
   async getMangaDetails(req: Request, res: Response, next: NextFunction) {
     try {
-      const mangaId = req.params.mangaId;
-      if (!mangaId) throw new Error("mangaId wajib ada");
-      try {
-        const details = await komikuScraper.getMangaDetails(mangaId);
-        res.json(setPayload(res, { data: { details, source: "komiku" } }));
-      } catch {
-        try {
-          const details = await komikcastScraper.getMangaDetails(mangaId);
-          res.json(setPayload(res, { data: { details, source: "komikcast" } }));
-        } catch {
-          const details = await komikstationScraper.getMangaDetails(mangaId);
-          res.json(setPayload(res, { data: { details, source: "komikstation" } }));
-        }
-      }
+      const mangaId = String(req.params.mangaId ?? "").trim();
+      if (!/^[a-z0-9][a-z0-9-]*$/i.test(mangaId))
+        throw Object.assign(new Error("mangaId tidak valid"), { status: 400 });
+      // Resolver: chapters/genre/sinopsis kosong = lanjut sumber
+      // lain (komikindo/komikcast/komikstation), bukan sukses kosong.
+      const { details, source } = await resolveMangaDetails(mangaId, "komiku");
+      res.json(setPayload(res, { data: { details, source } }));
     } catch (error) {
       next(error);
     }
@@ -207,25 +203,13 @@ const komikuController = {
 
   async getChapterImages(req: Request, res: Response, next: NextFunction) {
     try {
+      // Slug desimal diizinkan: chapter-1.1 / chapter-0.1 (dikonversi
+      // ke varian tiap sumber di resolver).
       const chapterSlug = String(req.params.chapterSlug ?? "").trim();
-      if (!chapterSlug) throw new Error("chapterSlug wajib diisi");
-      try {
-        const details = await komikuScraper.getChapterImages(chapterSlug);
-        res.json(setPayload(res, { data: { details, source: "komiku" } }));
-      } catch {
-        const m = chapterSlug.match(/^(.+)-chapter-([\d.-]+)$/);
-        if (!m) throw new Error("chapterSlug tidak dikenal");
-        try {
-          const details = await komikcastScraper.getChapterImages(
-            m[1]!,
-            Number(m[2]!.replace("-", "."))
-          );
-          res.json(setPayload(res, { data: { details, source: "komikcast" } }));
-        } catch {
-          const details = await komikstationScraper.getChapterImages(chapterSlug);
-          res.json(setPayload(res, { data: { details, source: "komikstation" } }));
-        }
-      }
+      if (!/^[a-z0-9][a-z0-9.-]*$/i.test(chapterSlug) || chapterSlug.includes(".."))
+        throw Object.assign(new Error("chapterSlug tidak valid"), { status: 400 });
+      const { details, source } = await resolveChapterImages(chapterSlug, "komiku");
+      res.json(setPayload(res, { data: { details, source } }));
     } catch (error) {
       next(error);
     }
