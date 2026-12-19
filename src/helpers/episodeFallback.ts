@@ -553,7 +553,7 @@ export async function findFallbackServers(
     for (const result of settled) {
       if (result.status !== "fulfilled") continue;
       for (const server of result.value) {
-        if (!server.url || seen.has(server.url)) continue;
+        if (!/^https?:\/\//i.test(server.url || "") || seen.has(server.url)) continue;
         seen.add(server.url);
         candidates.push(server);
       }

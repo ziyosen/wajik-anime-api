@@ -489,7 +489,7 @@ export async function findFallbackServers(episodeId, title, excludeUrls) {
             if (result.status !== "fulfilled")
                 continue;
             for (const server of result.value) {
-                if (!server.url || seen.has(server.url))
+                if (!/^https?:\/\//i.test(server.url || "") || seen.has(server.url))
                     continue;
                 seen.add(server.url);
                 candidates.push(server);

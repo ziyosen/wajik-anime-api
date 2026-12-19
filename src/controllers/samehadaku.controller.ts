@@ -113,9 +113,9 @@ function isBlockedEmbedHost(url: string): boolean {
   try {
     const host = new URL(url).hostname.toLowerCase();
     return host === "sametv.online" || host.endsWith(".sametv.online") ||
-      host === "desustream.net" || host.endsWith(".desustream.net");
+      /(^|\.)desustream\./.test(host);
   } catch {
-    return /sametv\.online|desustream\.net/i.test(url);
+    return /sametv\.online|desustream\./i.test(url);
   }
 }
 
@@ -1181,8 +1181,8 @@ const samehadakuController = {
             new Set(allEmbedUrls),
           ).catch(() => []);
           if (fallback.length) {
-            serverList = [...fallback.map((f) => ({ ...f, label: f.label.replace(/<[^>]*>/g, "").trim() || "Server" })), ...serverList];
-            embedList = [...fallback.map((s) => s.url), ...embedList];
+            serverList = [...fallback.filter((f) => /^https?:\/\//i.test(f.url) && !isBlockedEmbedHost(f.url)).map((f) => ({ ...f, label: f.label.replace(/<[^>]*>/g, "").trim() || "Server" })), ...serverList];
+            embedList = [...fallback.map((s) => s.url).filter((u) => /^https?:\/\//i.test(u) && !isBlockedEmbedHost(u)), ...embedList];
             const sources = [...new Set(fallback.map((s) => s.label.split(" • ")[0]))];
             fallbackNote = ` + fallback ${sources.join(", ")} (embed Samehadaku terdeteksi mati)`;
           } else {
