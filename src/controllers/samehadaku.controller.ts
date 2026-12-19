@@ -4,6 +4,7 @@ import type { HTMLElement } from "node-html-parser";
 import samehadakuConfig from "@configs/samehadaku.config.js";
 import setPayload from "@helpers/setPayload.js";
 import getHTML, { userAgent } from "@helpers/getHTML.js";
+import { validateEmbeds, findFallbackServers } from "@helpers/episodeFallback.js";
 
 const { baseUrl } = samehadakuConfig;
 const SAMEHADAKU_V2_URL = samehadakuConfig.mirrorUrl || "https://v1.samehadaku.si";
@@ -1156,6 +1157,43 @@ const samehadakuController = {
          dibuang (403 + XFO SAMEORIGIN, tak bisa di-iframe). */
       serverList = sortServers(serverList);
       embedList = sortEmbedUrls(embedList);
+
+      /* Validasi embed host rawan (blogger/filedon/bioskop/turbovid):
+         serverList terisi bukan bukti bisa diputar — token blogger
+         mati, filedon 404, bioskop/turbovid koneksi ditutup pernah
+         lolos sebagai "server" (2026-12-19). Host non-rawan tidak
+         divonis dari egress server. Bila semua embed terbukti mati,
+         cari server alternatif di Anoboy/Otakudesu/Animekiid/Oploverz
+         (paralel, ter-cache) dan taruh yang hidup di depan supaya
+         defaultEmbed langsung bisa diputar. Episode sehat hanya
+         kena validasi paralel timeout pendek, tanpa fallback. */
+      let fallbackNote = "";
+      const allEmbedUrls = [...new Set([...embedList, ...serverList.map((s) => s.url)])];
+      {
+        const statuses = await validateEmbeds(allEmbedUrls);
+        const anyUsable = allEmbedUrls.some((url) => statuses.get(url) !== "dead");
+        if (!anyUsable) {
+          const fallback = await findFallbackServers(
+            episodeId,
+            title,
+            new Set(allEmbedUrls),
+          ).catch(() => []);
+          if (fallback.length) {
+            serverList = [...fallback, ...serverList];
+            embedList = [...fallback.map((s) => s.url), ...embedList];
+            const sources = [...new Set(fallback.map((s) => s.label.split(" • ")[0]))];
+            fallbackNote = ` + fallback ${sources.join(", ")} (embed Samehadaku terdeteksi mati)`;
+          } else {
+            fallbackNote = allEmbedUrls.length
+              ? "; embed terdeteksi mati, fallback sumber lain tidak menemukan server hidup"
+              : "";
+          }
+        } else if (allEmbedUrls.some((url) => statuses.get(url) === "dead")) {
+          const rank = (url: string) => (statuses.get(url) === "dead" ? 1 : 0);
+          serverList = [...serverList].sort((a, b) => rank(a.url) - rank(b.url));
+          embedList = [...embedList].sort((a, b) => rank(a) - rank(b));
+        }
+      }
       const iframeEl = embedList[0] || "";
 
       const speReleased = parseSpe(root)["released on"] || "";
@@ -1175,7 +1213,7 @@ const samehadakuController = {
             serverList,
             navigation: nav,
             note: embedList.length || serverList.length
-              ? `Sumber ${mirrorNote}`
+              ? `Sumber ${mirrorNote}${fallbackNote}`
               : "Server eksternal tidak tersedia di HTML statis (dimuat via ajax tema)",
           },
         })

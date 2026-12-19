@@ -1,0 +1,569 @@
+/* Validasi embed + fallback lintas sumber untuk episode Samehadaku.
+ *
+ * Masalah (verifikasi live 2026-12-19): 5 episode server-tunggal embed-nya
+ * mati (blogger "Video is unavailable", bioskop.si/turbovidhls koneksi
+ * ditutup, filedon 404) padahal serverList terisi — UI terlihat punya
+ * server tapi tidak bisa diputar.
+ *
+ * Strategi hemat latensi:
+ * - Hanya host rawan yang divalidasi server-side (blogger/blogspot,
+ *   filedon, bioskop, turbovid, dood, upbolt). Host lain dianggap
+ *   "unknown" = dipercaya hidup (mis. api.streamapi.info menutup koneksi
+ *   dari egress server padahal di browser jalan — jangan divonis mati).
+ * - Validasi paralel, timeout pendek, hasil di-cache per URL.
+ * - Fallback ke sumber lain (Anoboy, Otakudesu, Animekiid, Oploverz)
+ *   HANYA bila semua embed yang bisa divalidasi terbukti mati dan tidak
+ *   ada embed unknown. Keempat sumber dicoba paralel dengan budget
+ *   waktu, kandidat embed-nya divalidasi juga — yang terbukti mati
+ *   tidak ditambahkan. Hasil fallback (termasuk negatif) di-cache +
+ *   singleflight per episodeId.
+ */
+import { parse } from "node-html-parser";
+import type { HTMLElement } from "node-html-parser";
+import getHTML, { userAgent } from "@helpers/getHTML.js";
+import anoboyConfig from "@configs/anoboy.config.js";
+import animekiidConfig from "@configs/animekiid.config.js";
+import oploverzConfig from "@configs/oploverz-backapi.config.js";
+import otakudesuConfig from "@configs/otakudesu.config.js";
+import anoboyParser from "@parsers/anoboy.parser.js";
+import oploverzParser from "@parsers/oploverz-backapi.parser.js";
+import otakudesuParser from "@parsers/otakudesu.parser.js";
+import otakudesuScraper from "@scrapers/otakudesu.scraper.js";
+
+export interface IFallbackServer {
+  label: string;
+  url: string;
+}
+
+type EmbedStatus = "alive" | "dead" | "unknown";
+
+const VALIDATE_TIMEOUT_MS = 5_000;
+const SOURCE_BUDGET_MS = 12_000;
+const ALIVE_TTL_MS = 30 * 60_000;
+const DEAD_TTL_MS = 10 * 60_000;
+const FALLBACK_TTL_MS = 30 * 60_000;
+const FALLBACK_NEGATIVE_TTL_MS = 5 * 60_000;
+
+const RISKY_HOST =
+  /(^|\.)blogger\.com$|(^|\.)blogspot\.|(^|\.)filedon\.|(^|\.)bioskop\.|(^|\.)turbovid|(^|\.)dood\.|(^|\.)upbolt\./i;
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+export function isRiskyEmbedHost(url: string): boolean {
+  return RISKY_HOST.test(hostOf(url));
+}
+
+/* ---------- cache validasi per URL ---------- */
+const statusCache = new Map<string, { status: EmbedStatus; expires: number }>();
+
+async function readBodyCapped(res: Response, cap = 300_000): Promise<string> {
+  if (!res.body) return (await res.text().catch(() => "")).slice(0, cap);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      chunks.push(value);
+      total += value.length;
+      if (total >= cap) break;
+    }
+  } catch {
+    /* body terputus di tengah: pakai yang sudah terbaca */
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks).toString("utf-8").slice(0, cap);
+}
+
+async function probeEmbed(url: string): Promise<EmbedStatus> {
+  const host = hostOf(url);
+  if (!host || !/^https?:\/\//i.test(url)) return "unknown";
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { "User-Agent": userAgent, Referer: "https://samehadaku.li/" },
+      signal: AbortSignal.timeout(VALIDATE_TIMEOUT_MS),
+      redirect: "follow",
+    });
+  } catch {
+    /* Koneksi ditutup/gagal/timeout pada host rawan = mati
+       (bioskop.si & turbovidhls persis begini). */
+    return "dead";
+  }
+  if (res.status === 404 || res.status === 410) {
+    await res.body?.cancel().catch(() => undefined);
+    return "dead";
+  }
+  if (res.status >= 500) {
+    await res.body?.cancel().catch(() => undefined);
+    return "dead";
+  }
+  if (res.status === 401 || res.status === 403) {
+    /* Diblokir dari egress server belum tentu mati di browser. */
+    await res.body?.cancel().catch(() => undefined);
+    return "unknown";
+  }
+  const body = await readBodyCapped(res);
+  if (
+    /video is unavailable|video unavailable|file not found|video not found|file (?:was )?deleted|video (?:was )?deleted/i.test(
+      body,
+    )
+  ) {
+    return "dead";
+  }
+  if (/(^|\.)blogger\.com$|(^|\.)blogspot\./i.test(host)) {
+    /* Halaman player Blogger hidup selalu memuat streamingData/
+       googlevideo; token mati hanya halaman "unavailable". */
+    return /googlevideo|streamingData/.test(body) ? "alive" : "dead";
+  }
+  return res.ok ? "alive" : "unknown";
+}
+
+export async function validateEmbed(url: string): Promise<EmbedStatus> {
+  if (!isRiskyEmbedHost(url)) return "unknown";
+  const cached = statusCache.get(url);
+  if (cached && cached.expires > Date.now()) return cached.status;
+  const status = await probeEmbed(url);
+  if (statusCache.size > 500) statusCache.clear();
+  statusCache.set(url, {
+    status,
+    expires: Date.now() + (status === "alive" ? ALIVE_TTL_MS : DEAD_TTL_MS),
+  });
+  return status;
+}
+
+/* Validasi daftar embed: 3 pertama paralel dulu (kasus sehat berhenti
+ * di sini), sisanya hanya bila ketiganya mati. URL yang tidak sempat
+ * divalidasi berstatus "unknown". */
+export async function validateEmbeds(
+  urls: string[],
+): Promise<Map<string, EmbedStatus>> {
+  const unique = [...new Set(urls.filter(Boolean))];
+  const result = new Map<string, EmbedStatus>();
+  const risky = unique.filter(isRiskyEmbedHost);
+  for (const url of unique) if (!isRiskyEmbedHost(url)) result.set(url, "unknown");
+  const probeBatch = async (batch: string[]) => {
+    const statuses = await Promise.all(batch.map((u) => validateEmbed(u)));
+    batch.forEach((u, i) => result.set(u, statuses[i]!));
+  };
+  await probeBatch(risky.slice(0, 3));
+  const firstAlive = risky.slice(0, 3).some((u) => result.get(u) !== "dead");
+  if (!firstAlive && risky.length > 3) await probeBatch(risky.slice(3, 9));
+  for (const url of risky) if (!result.has(url)) result.set(url, "unknown");
+  return result;
+}
+
+/* ---------- parsing slug episode ---------- */
+export interface IEpisodeRef {
+  baseSlug: string;
+  episode: number | null; // null = movie / tanpa nomor
+  isMovie: boolean;
+  titleQuery: string;
+  shortQuery: string;
+}
+
+export function parseEpisodeRef(episodeId: string, title = ""): IEpisodeRef {
+  const clean = episodeId.replace(/-subtitle-indonesia$/i, "");
+  const match = clean.match(/^(.*?)-episode-(\d+(?:\.\d+)?)(?:-|$)/i);
+  const baseSlug = (match?.[1] || clean).replace(/-+$/, "");
+  const episode = match ? Number(match[2]) : null;
+  const isMovie = episode === null || /(^|-)movie(-|$)/.test(baseSlug);
+  const titleQuery =
+    title
+      .replace(/\s*[-–—:]?\s*episode\s+[\d.]+\b.*$/i, "")
+      .replace(/\s*subtitle indonesia\s*$/i, "")
+      .replace(/\s*\[(?:end|batch)\]\s*$/i, "")
+      .trim() || baseSlug.replace(/-/g, " ");
+  const shortQuery = titleQuery.split(/\s+/).slice(0, 2).join(" ");
+  return { baseSlug, episode, isMovie, titleQuery, shortQuery };
+}
+
+/* ---------- pencocokan kandidat lintas sumber ---------- */
+const STOPWORDS = new Set([
+  "subtitle", "indonesia", "sub", "indo", "episode", "the", "a", "an",
+  "batch", "end", "bd", "tv",
+]);
+
+function tokensOf(text: string): Set<string> {
+  const normalized = text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/(\d+)(?:st|nd|rd|th)\s+season/g, " s$1 ")
+    .replace(/season\s+(\d+)/g, " s$1 ")
+    .replace(/[^a-z0-9]+/g, " ");
+  const tokens = new Set<string>();
+  for (const token of normalized.split(/\s+/)) {
+    if (!token || STOPWORDS.has(token)) continue;
+    if (/^\d+$/.test(token)) continue; // nomor episode/rentang, bukan identitas
+    tokens.add(token);
+  }
+  return tokens;
+}
+
+function seasonOf(tokens: Set<string>): number | null {
+  for (const token of tokens) {
+    const m = token.match(/^s(\d+)$/);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+/* Skor = proporsi token kandidat yang ada di judul/slug asal.
+ * Penjaga salah-season/salah-movie:
+ * - season eksplisit beda di kedua sisi -> tolak;
+ * - kandidat season >1 sedangkan asal tanpa season -> butuh overlap
+ *   kuat (>=0.75), supaya arc bernama lain tidak nyangkut season salah;
+ * - movie asal hanya cocok kandidat movie, dan sebaliknya. */
+function candidateScore(ref: IEpisodeRef, candidateTitle: string, candidateSlug: string): number {
+  const baseTokens = new Set([...tokensOf(ref.baseSlug), ...tokensOf(ref.titleQuery)]);
+  const candTokens = new Set([...tokensOf(candidateTitle), ...tokensOf(candidateSlug)]);
+  if (!candTokens.size || !baseTokens.size) return 0;
+  const candIsMovie = candTokens.has("movie") || candTokens.has("gekijouban");
+  if (ref.isMovie !== candIsMovie && ref.episode === null) return 0;
+  if (!ref.isMovie && candIsMovie) return 0;
+  const baseSeason = seasonOf(baseTokens);
+  const candSeason = seasonOf(candTokens);
+  if (baseSeason !== null && candSeason !== null && baseSeason !== candSeason) return 0;
+  let matched = 0;
+  for (const token of candTokens) if (baseTokens.has(token)) matched += 1;
+  if (matched < Math.min(2, candTokens.size)) return 0;
+  const score = matched / candTokens.size;
+  if (baseSeason === null && candSeason !== null && candSeason > 1 && score < 0.75) return 0;
+  return score;
+}
+
+function pickBest<T extends { title: string; slug: string }>(
+  ref: IEpisodeRef,
+  candidates: T[],
+): T | null {
+  let best: T | null = null;
+  let bestScore = 0;
+  for (const candidate of candidates) {
+    /* Slug persis sama = pasti judul yang sama, tanpa skor. */
+    if (candidate.slug === ref.baseSlug) return candidate;
+    const score = candidateScore(ref, candidate.title, candidate.slug);
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
+  }
+  return bestScore >= 0.5 ? best : null;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("timeout sumber fallback")), ms),
+    ),
+  ]);
+}
+
+async function fetchText(url: string, timeoutMs = 8_000): Promise<string> {
+  const res = await fetch(url, {
+    headers: { "User-Agent": userAgent },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} untuk ${url}`);
+  return res.text();
+}
+
+/* ---------- Anoboy ---------- */
+async function anoboyFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
+  const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+  let slug = "";
+  for (const q of queries) {
+    const html = await fetchText(
+      `${anoboyConfig.baseUrl}/?s=${encodeURIComponent(q)}`,
+    ).catch(() => "");
+    if (!html) continue;
+    const found = pickBest(ref, anoboyParser.parseSearchResults(html));
+    if (found) {
+      slug = found.slug;
+      break;
+    }
+  }
+  if (!slug) slug = ref.baseSlug; // coba slug persis sebagai tebakan terakhir
+  const path =
+    ref.episode !== null
+      ? `/${slug}-episode-${ref.episode}-subtitle-indonesia/`
+      : `/${slug}-subtitle-indonesia/`;
+  const html = await fetchText(`${anoboyConfig.baseUrl}${path}`);
+  const parsed = anoboyParser.parseEpisodePage(
+    html,
+    slug,
+    ref.episode ?? 1,
+    `${anoboyConfig.baseUrl}${path}`,
+  );
+  return parsed.servers
+    .filter((s) => s.iframeSrc)
+    .map((s) => ({ label: `Anoboy • ${s.label}`, url: s.iframeSrc! }));
+}
+
+/* ---------- Oploverz (backapi) ---------- */
+async function oploverzFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
+  const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+  let slug = "";
+  for (const q of queries) {
+    const raw = await fetchText(
+      `${oploverzConfig.baseUrl}/api/series?q=${encodeURIComponent(q)}&page=1`,
+    )
+      .then((t) => JSON.parse(t))
+      .catch(() => null);
+    if (!raw) continue;
+    const found = pickBest(ref, oploverzParser.parseSeriesList(raw).series);
+    if (found) {
+      slug = found.slug;
+      break;
+    }
+  }
+  if (!slug) return [];
+  const detailsRaw = JSON.parse(
+    await fetchText(`${oploverzConfig.baseUrl}/api/series/${encodeURIComponent(slug)}`),
+  );
+  const details = oploverzParser.parseSeriesDetails(detailsRaw);
+  const episode = ref.episode ?? 1;
+  const page = oploverzParser.episodePageFor(details.totalEpisodes, episode, oploverzConfig.perPage);
+  const listRaw = JSON.parse(
+    await fetchText(
+      `${oploverzConfig.baseUrl}/api/series/${encodeURIComponent(slug)}/episodes?page=${page}`,
+    ),
+  );
+  const found = oploverzParser
+    .parseEpisodePage(listRaw)
+    .episodes.find((e) => e.episode === episode);
+  if (!found) return [];
+  return found.streamSources.map((s) => ({
+    label: `Oploverz • ${s.source || s.host}`,
+    url: s.url,
+  }));
+}
+
+/* ---------- Otakudesu ---------- */
+async function otakudesuFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
+  const queries = [...new Set([ref.titleQuery, ref.shortQuery])];
+  let animeId = "";
+  for (const q of queries) {
+    try {
+      const doc = await otakudesuScraper.scrapeDOM(
+        `/?s=${encodeURIComponent(q)}&post_type=anime`,
+        otakudesuConfig.baseUrl,
+      );
+      const cards = otakudesuParser
+        .parseSearchedAnimes(doc)
+        .map((c) => ({ title: c.title, slug: c.animeId }));
+      const found = pickBest(ref, cards);
+      if (found) {
+        animeId = found.slug;
+        break;
+      }
+    } catch {
+      /* pencarian kosong / 403 CF: coba query berikutnya */
+    }
+  }
+  if (!animeId) return [];
+  const detailDoc = await otakudesuScraper.scrapeDOM(
+    `/anime/${animeId}/`,
+    otakudesuConfig.baseUrl,
+  );
+  const details = otakudesuParser.parseAnimeDetails(detailDoc);
+  const episodeOf = (title: string, episodeId: string): number | null => {
+    const m =
+      title.match(/episode\s+(\d+(?:\.\d+)?)/i) ||
+      episodeId.match(/(?:episode|eps?)[-_]?(\d+(?:\.\d+)?)/i);
+    return m ? Number(m[1]) : null;
+  };
+  const target =
+    ref.episode !== null
+      ? details.episodeList.find(
+          (ep) => episodeOf(ep.title, ep.episodeId) === ref.episode,
+        )
+      : details.episodeList[details.episodeList.length - 1];
+  if (!target?.episodeId) return [];
+  const pathname = `/episode/${target.episodeId}/`;
+  const epDoc = await otakudesuScraper.scrapeDOM(pathname, otakudesuConfig.baseUrl);
+  const ep = await otakudesuParser.parseEpisodeDetails(
+    epDoc,
+    new URL(pathname, otakudesuConfig.baseUrl).toString(),
+  );
+  const servers: IFallbackServer[] = [];
+  if (ep.defaultStreamingUrl) {
+    servers.push({ label: "Otakudesu • Video", url: ep.defaultStreamingUrl });
+  }
+  /* Server alternatif butuh nonce+ajax per server; coba maks 3 dan
+   * hanya bila embed default tidak ada/terbukti mati. */
+  const defaultStatus = ep.defaultStreamingUrl
+    ? await validateEmbed(ep.defaultStreamingUrl)
+    : "dead";
+  if (defaultStatus === "dead") {
+    const serverIds = ep.server.qualityList
+      .flatMap((q) => q.serverList ?? [])
+      .slice(0, 3);
+    for (const server of serverIds) {
+      try {
+        const { url } = await withTimeout(
+          otakudesuParser.parseServerDetails(server.serverId),
+          6_000,
+        );
+        if (url && !servers.some((s) => s.url === url)) {
+          servers.push({ label: `Otakudesu • ${server.title}`, url });
+        }
+      } catch {
+        /* server ini gagal di-resolve, lanjut */
+      }
+    }
+  }
+  return servers;
+}
+
+/* ---------- Animekiid ---------- */
+function animekiidCards(root: HTMLElement): { title: string; slug: string }[] {
+  return (root.querySelectorAll(".bsx") as unknown as HTMLElement[])
+    .map((card) => {
+      const anchor = card.querySelector("a[href*='/anime/']");
+      const href = anchor?.getAttribute("href") || "";
+      const slug = href.split("/anime/")[1]?.split(/[/?#]/)[0] || "";
+      const title =
+        card.querySelector(".tt h2, .tt")?.text?.replace(/\s+/g, " ").trim() ||
+        anchor?.getAttribute("title") ||
+        slug;
+      return { title, slug };
+    })
+    .filter((c) => c.slug);
+}
+
+async function animekiidEpisodeServers(episodeId: string): Promise<IFallbackServer[]> {
+  const html = await getHTML(animekiidConfig.baseUrl, `/episode/${episodeId}/`);
+  const root = parse(
+    html.replace(/<(\/?)iframe(?=[\s>])/gi, "<$1iframe"),
+  ) as unknown as HTMLElement;
+  const urls = (root.querySelectorAll("iframe") as unknown as HTMLElement[])
+    .map(
+      (f) =>
+        f.getAttribute("data-litespeed-src") ||
+        f.getAttribute("data-src") ||
+        f.getAttribute("src") ||
+        "",
+    )
+    .map((u) => u.trim())
+    .filter((u) => u && u !== "about:blank");
+  return [...new Set(urls)].map((url, i) => ({
+    label: `Animekiid • Video${urls.length > 1 ? ` ${i + 1}` : ""}`,
+    url,
+  }));
+}
+
+async function animekiidFallback(ref: IEpisodeRef): Promise<IFallbackServer[]> {
+  /* Slug Animekiid biasanya identik pola Samehadaku: coba detail slug
+   * persis dulu, baru pencarian. */
+  const slugsToTry: string[] = [ref.baseSlug];
+  try {
+    const searchHtml = await getHTML(
+      animekiidConfig.baseUrl,
+      `/?s=${encodeURIComponent(ref.titleQuery)}`,
+    );
+    const found = pickBest(
+      ref,
+      animekiidCards(parse(searchHtml) as unknown as HTMLElement),
+    );
+    if (found && !slugsToTry.includes(found.slug)) slugsToTry.push(found.slug);
+  } catch {
+    /* pencarian gagal (403/koneksi): slug persis tetap dicoba */
+  }
+  for (const slug of slugsToTry) {
+    try {
+      const html = await getHTML(animekiidConfig.baseUrl, `/anime/${slug}/`);
+      const root = parse(html) as unknown as HTMLElement;
+      const episodes = (root.querySelectorAll(".epl-num") as unknown as HTMLElement[])
+        .map((numEl) => {
+          const href = numEl.closest("a")?.getAttribute("href") || "";
+          const episodeId = href.split("/").filter(Boolean).pop() || "";
+          return { num: Number.parseFloat(numEl.text || ""), episodeId };
+        })
+        .filter((ep) => ep.episodeId);
+      const target =
+        ref.episode !== null
+          ? episodes.find((ep) => ep.num === ref.episode)
+          : episodes[episodes.length - 1];
+      if (target) return await animekiidEpisodeServers(target.episodeId);
+      /* Movie kadang tanpa daftar episode: slug episode = slug judul. */
+      if (ref.episode === null) return await animekiidEpisodeServers(slug);
+    } catch {
+      /* coba slug berikutnya */
+    }
+  }
+  return [];
+}
+
+/* ---------- orkestrasi + cache/singleflight ---------- */
+const fallbackCache = new Map<
+  string,
+  { servers: IFallbackServer[]; expires: number }
+>();
+const fallbackInflight = new Map<string, Promise<IFallbackServer[]>>();
+
+export async function findFallbackServers(
+  episodeId: string,
+  title: string,
+  excludeUrls: Set<string>,
+): Promise<IFallbackServer[]> {
+  const cached = fallbackCache.get(episodeId);
+  if (cached && cached.expires > Date.now()) {
+    return cached.servers.filter((s) => !excludeUrls.has(s.url));
+  }
+  const inflight = fallbackInflight.get(episodeId);
+  if (inflight) {
+    const servers = await inflight;
+    return servers.filter((s) => !excludeUrls.has(s.url));
+  }
+  const work = (async (): Promise<IFallbackServer[]> => {
+    const ref = parseEpisodeRef(episodeId, title);
+    const sources = [anoboyFallback, otakudesuFallback, animekiidFallback, oploverzFallback];
+    const settled = await Promise.allSettled(
+      sources.map((fn) => withTimeout(fn(ref), SOURCE_BUDGET_MS)),
+    );
+    const candidates: IFallbackServer[] = [];
+    const seen = new Set<string>();
+    for (const result of settled) {
+      if (result.status !== "fulfilled") continue;
+      for (const server of result.value) {
+        if (!server.url || seen.has(server.url)) continue;
+        seen.add(server.url);
+        candidates.push(server);
+      }
+    }
+    /* Kandidat divalidasi juga: server alternatif yang terbukti mati
+     * tidak ditambahkan (mis. Anoboy memakai token blogger mati yang
+     * sama). Unknown (host non-rawan / 403 egress) tetap diterima. */
+    const statuses = await validateEmbeds(candidates.map((c) => c.url));
+    const usable = candidates
+      .filter((c) => statuses.get(c.url) !== "dead")
+      .sort(
+        (a, b) =>
+          (statuses.get(a.url) === "alive" ? 0 : 1) -
+          (statuses.get(b.url) === "alive" ? 0 : 1),
+      );
+    if (fallbackCache.size > 200) fallbackCache.clear();
+    fallbackCache.set(episodeId, {
+      servers: usable,
+      expires: Date.now() + (usable.length ? FALLBACK_TTL_MS : FALLBACK_NEGATIVE_TTL_MS),
+    });
+    return usable;
+  })();
+  fallbackInflight.set(episodeId, work);
+  try {
+    const servers = await work;
+    return servers.filter((s) => !excludeUrls.has(s.url));
+  } finally {
+    fallbackInflight.delete(episodeId);
+  }
+}
