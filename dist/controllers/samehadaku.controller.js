@@ -39,7 +39,8 @@ function parseV2DefaultEmbed(root) {
         iframe?.getAttribute("data-src") ||
         iframe?.getAttribute("src") ||
         "";
-    return url && url !== "about:blank" ? url : "";
+    const clean = url.trim();
+    return /^https?:\/\//i.test(clean) ? clean : "";
 }
 /* Post lama menutup iframe dengan </IFRAME> kapital; node-html-parser
    membuang elemen itu sehingga server terlihat kosong. Normalisasi nama
@@ -124,7 +125,10 @@ function embedRank(url) {
     return 2;
 }
 function sortEmbedUrls(urls) {
-    return [...new Set(urls.filter((url) => url && url !== "about:blank" && !isBlockedEmbedHost(url)))]
+    /* URL default v2 sering berakhiran TAB literal (91/329 episode audit
+       2026-12-19): trim sebelum dedupe supaya tidak jadi duplikat dan
+       tidak menghalangi enrichment mirror. URL sampah non-http dibuang. */
+    return [...new Set(urls.map((u) => (u || "").trim()).filter((url) => /^https?:\/\//i.test(url) && !isBlockedEmbedHost(url)))]
         .map((url, index) => ({ url, index }))
         .sort((a, b) => embedRank(a.url) - embedRank(b.url) || a.index - b.index)
         .map((item) => item.url);
@@ -132,8 +136,8 @@ function sortEmbedUrls(urls) {
 function sortServers(servers) {
     const seen = new Set();
     return servers
-        .map((s) => ({ ...s, label: (s.label || "Server").replace(/<[^>]*>?/g, "").trim() || "Server" }))
-        .filter((s) => s.url && s.url !== "about:blank" && !isBlockedEmbedHost(s.url) && !seen.has(s.url) && seen.add(s.url))
+        .map((s) => ({ ...s, url: (s.url || "").trim(), label: (s.label || "Server").replace(/<[^>]*>?/g, "").trim() || "Server" }))
+        .filter((s) => /^https?:\/\//i.test(s.url) && !isBlockedEmbedHost(s.url) && !seen.has(s.url) && seen.add(s.url))
         .map((server, index) => ({ server, index }))
         .sort((a, b) => embedRank(a.server.url) - embedRank(b.server.url) || a.index - b.index)
         .map((item) => item.server);
