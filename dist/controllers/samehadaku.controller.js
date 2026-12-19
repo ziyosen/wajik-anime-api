@@ -132,7 +132,7 @@ function sortEmbedUrls(urls) {
 function sortServers(servers) {
     const seen = new Set();
     return servers
-        .map((s) => ({ ...s, label: (s.label || "Server").replace(/<[^>]*>/g, "").trim() || "Server" }))
+        .map((s) => ({ ...s, label: (s.label || "Server").replace(/<[^>]*>?/g, "").trim() || "Server" }))
         .filter((s) => s.url && s.url !== "about:blank" && !isBlockedEmbedHost(s.url) && !seen.has(s.url) && seen.add(s.url))
         .map((server, index) => ({ server, index }))
         .sort((a, b) => embedRank(a.server.url) - embedRank(b.server.url) || a.index - b.index)
@@ -1081,7 +1081,7 @@ const samehadakuController = {
                 if (!anyAlive) {
                     const fallback = await findFallbackServers(episodeId, title, new Set(allEmbedUrls)).catch(() => []);
                     if (fallback.length) {
-                        serverList = [...fallback.filter((f) => /^https?:\/\//i.test(f.url) && !isBlockedEmbedHost(f.url)).map((f) => ({ ...f, label: f.label.replace(/<[^>]*>/g, "").trim() || "Server" })), ...serverList];
+                        serverList = [...fallback.filter((f) => /^https?:\/\//i.test(f.url) && !isBlockedEmbedHost(f.url)).map((f) => ({ ...f, label: f.label.replace(/<[^>]*>?/g, "").trim() || "Server" })), ...serverList];
                         embedList = [...fallback.map((s) => s.url).filter((u) => /^https?:\/\//i.test(u) && !isBlockedEmbedHost(u)), ...embedList];
                         const sources = [...new Set(fallback.map((s) => s.label.split(" • ")[0]))];
                         fallbackNote = ` + fallback ${sources.join(", ")} (embed Samehadaku terdeteksi mati)`;
