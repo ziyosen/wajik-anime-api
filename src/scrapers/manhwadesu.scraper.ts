@@ -8,6 +8,13 @@ import getHTML from "@helpers/getHTML.js";
 import type { IKomikuCatalogCard } from "@interfaces/komiku.interface.js";
 
 const baseUrl = "https://manhwadesu.email";
+async function mdHTML(path: string): Promise<string> {
+  try { return await getHTML(baseUrl, path); }
+  catch {
+    return getHTML("https://animeku.xinquins.de5.net",
+      `/md-relay?path=${encodeURIComponent(path)}`);
+  }
+}
 const text = (el?: HTMLElement | null) => (el?.text || "").replace(/\s+/g, " ").trim();
 const abs = (u: string) => (u.startsWith("http") ? u : baseUrl + (u.startsWith("/") ? u : "/" + u));
 
@@ -42,20 +49,20 @@ const manhwadesuScraper = {
   async getCatalog(page: number) {
     const path = page > 1 ? `/komik/page/${page}/` : "/komik/";
     let html: string;
-    try { html = await getHTML(baseUrl, path); }
-    catch { html = await getHTML(baseUrl, page > 1 ? `/?page=${page}` : "/"); }
+    try { html = await mdHTML(path); }
+    catch { html = await mdHTML(page > 1 ? `/?page=${page}` : "/"); }
     const mangaList = parseCards(html);
     if (!mangaList.length) throw new Error("Manhwadesu katalog kosong (CF/markup?)");
     return { mangaList, hasNextPage: mangaList.length >= 10, totalPages: null as number | null };
   },
 
   async search(keyword: string) {
-    const html = await getHTML(baseUrl, `/?s=${encodeURIComponent(keyword)}`);
+    const html = await mdHTML(`/?s=${encodeURIComponent(keyword)}`);
     return parseCards(html).slice(0, 30);
   },
 
   async getMangaDetails(slug: string) {
-    const html = await getHTML(baseUrl, `/komik/${slug}/`);
+    const html = await mdHTML(`/komik/${slug}/`);
     const root = parse(html) as unknown as HTMLElement;
     const title = text(root.querySelector("h1")) || slug.replace(/-/g, " ");
     const seen = new Set<number>();
@@ -93,7 +100,7 @@ const manhwadesuScraper = {
     let lastErr: unknown = null;
     for (const n of variants) {
       try {
-        const html = await getHTML(baseUrl, `/${slug}-chapter-${n}/`);
+        const html = await mdHTML(`/${slug}-chapter-${n}/`);
         const root = parse(html) as unknown as HTMLElement;
         const seen = new Set<string>();
         const images = root.querySelectorAll("img")

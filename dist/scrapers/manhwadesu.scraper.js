@@ -6,6 +6,14 @@
 import { parse } from "node-html-parser";
 import getHTML from "../helpers/getHTML.js";
 const baseUrl = "https://manhwadesu.email";
+async function mdHTML(path) {
+    try {
+        return await getHTML(baseUrl, path);
+    }
+    catch {
+        return getHTML("https://animeku.xinquins.de5.net", `/md-relay?path=${encodeURIComponent(path)}`);
+    }
+}
 const text = (el) => (el?.text || "").replace(/\s+/g, " ").trim();
 const abs = (u) => (u.startsWith("http") ? u : baseUrl + (u.startsWith("/") ? u : "/" + u));
 function parseCards(html) {
@@ -40,10 +48,10 @@ const manhwadesuScraper = {
         const path = page > 1 ? `/komik/page/${page}/` : "/komik/";
         let html;
         try {
-            html = await getHTML(baseUrl, path);
+            html = await mdHTML(path);
         }
         catch {
-            html = await getHTML(baseUrl, page > 1 ? `/?page=${page}` : "/");
+            html = await mdHTML(page > 1 ? `/?page=${page}` : "/");
         }
         const mangaList = parseCards(html);
         if (!mangaList.length)
@@ -51,11 +59,11 @@ const manhwadesuScraper = {
         return { mangaList, hasNextPage: mangaList.length >= 10, totalPages: null };
     },
     async search(keyword) {
-        const html = await getHTML(baseUrl, `/?s=${encodeURIComponent(keyword)}`);
+        const html = await mdHTML(`/?s=${encodeURIComponent(keyword)}`);
         return parseCards(html).slice(0, 30);
     },
     async getMangaDetails(slug) {
-        const html = await getHTML(baseUrl, `/komik/${slug}/`);
+        const html = await mdHTML(`/komik/${slug}/`);
         const root = parse(html);
         const title = text(root.querySelector("h1")) || slug.replace(/-/g, " ");
         const seen = new Set();
@@ -93,7 +101,7 @@ const manhwadesuScraper = {
         let lastErr = null;
         for (const n of variants) {
             try {
-                const html = await getHTML(baseUrl, `/${slug}-chapter-${n}/`);
+                const html = await mdHTML(`/${slug}-chapter-${n}/`);
                 const root = parse(html);
                 const seen = new Set();
                 const images = root.querySelectorAll("img")
