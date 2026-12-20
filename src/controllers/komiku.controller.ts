@@ -8,6 +8,7 @@ import type { Request, Response, NextFunction } from "express";
 import komikuScraper from "@scrapers/komiku.scraper.js";
 import komikcastScraper from "@scrapers/komikcast.scraper.js";
 import westmangaScraper from "@scrapers/westmanga.scraper.js";
+import manhwadesuScraper from "@scrapers/manhwadesu.scraper.js";
 import {
   resolveChapterImages,
   resolveMangaDetails,
@@ -257,6 +258,44 @@ const komikuController = {
     } catch (error) {
       next(error);
     }
+  },
+  /* --- Dewasa 18+ (Manhwadesu): namespace terpisah, TIDAK dicampur
+     katalog/search/genre umum (perintah Bos 2026-12-21). --- */
+  async getDewasaList(req: Request, res: Response, next: NextFunction) {
+    try {
+      const page = pageParam(req);
+      const result = await manhwadesuScraper.getCatalog(page);
+      res.json(setPayload(res, {
+        data: { mangaList: result.mangaList, source: "manhwadesu", adult: true },
+        pagination: paginationOf(page, result),
+      }));
+    } catch (error) { next(error); }
+  },
+  async getDewasaSearch(req: Request, res: Response, next: NextFunction) {
+    try {
+      const q = String(req.query.q ?? "").trim();
+      if (!q) throw new Error("Query ?q= wajib diisi");
+      const mangaList = await manhwadesuScraper.search(q);
+      res.json(setPayload(res, { data: { mangaList, source: "manhwadesu", adult: true } }));
+    } catch (error) { next(error); }
+  },
+  async getDewasaDetails(req: Request, res: Response, next: NextFunction) {
+    try {
+      const mangaId = String(req.params.mangaId ?? "").trim();
+      if (!/^[a-z0-9][a-z0-9-]*$/i.test(mangaId))
+        throw Object.assign(new Error("mangaId tidak valid"), { status: 400 });
+      const details = await manhwadesuScraper.getMangaDetails(mangaId);
+      res.json(setPayload(res, { data: { details, source: "manhwadesu", adult: true } }));
+    } catch (error) { next(error); }
+  },
+  async getDewasaChapter(req: Request, res: Response, next: NextFunction) {
+    try {
+      const chapterSlug = String(req.params.chapterSlug ?? "").trim();
+      if (!/^[a-z0-9][a-z0-9.-]*$/i.test(chapterSlug) || chapterSlug.includes(".."))
+        throw Object.assign(new Error("chapterSlug tidak valid"), { status: 400 });
+      const details = await manhwadesuScraper.getChapterImages(chapterSlug);
+      res.json(setPayload(res, { data: { details, source: "manhwadesu", adult: true } }));
+    } catch (error) { next(error); }
   },
 };
 

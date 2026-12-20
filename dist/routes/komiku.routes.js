@@ -16,4 +16,9 @@ komikuRouter.get("/manga/:mangaId", serverCache(10), komikuController.getMangaDe
 // BUKAN slug manga + nomor — prefix chapter bisa beda dari slug manga
 // (mis. chapter "one-piece-..." -> manga "komik-one-piece-indo").
 komikuRouter.get("/chapter/:chapterSlug", serverCache(10), komikuController.getChapterImages);
+// Dewasa 18+ terpisah (Manhwadesu) — jangan dicampur rute umum.
+komikuRouter.get("/dewasa", serverCache(10), komikuController.getDewasaList);
+komikuRouter.get("/dewasa/search", serverCache(10), komikuController.getDewasaSearch);
+komikuRouter.get("/dewasa/manga/:mangaId", serverCache(10), komikuController.getDewasaDetails);
+komikuRouter.get("/dewasa/chapter/:chapterSlug", serverCache(10), komikuController.getDewasaChapter);
 export default komikuRouter;
