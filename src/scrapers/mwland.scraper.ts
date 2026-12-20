@@ -26,18 +26,31 @@ const abs = (u: string) => (u.startsWith("http") ? u : baseUrl + (u.startsWith("
 function parseCards(html: string): IKomikuCatalogCard[] {
   const root = parse(html) as unknown as HTMLElement;
   const seen = new Set<string>();
+  const seenCard = new Set<string>();
   const out: IKomikuCatalogCard[] = [];
   for (const a of root.querySelectorAll("a[href^='/komik/']")) {
     const slug = (a.getAttribute("href") || "").match(/^\/komik\/(\d+-[a-z0-9-]+)$/)?.[1];
     if (!slug || seen.has(slug)) continue;
-    const card = (a.closest("article") || a.closest("div, li")) as HTMLElement | null;
-    const img = card?.querySelector("img[alt]") || a.querySelector("img");
+    // Halaman genre: anchor itu sendiri kartunya (.bm-card, judul+
+    // poster di dalam anchor). JANGAN naik ke div/li terdekat —
+    // itu container grid, semua kartu jadi judul/poster kartu
+    // pertama (Bos 2026-12-21: semua genre dobel semua).
+    // Home memakai article; anchor tanpa img/judul baru fallback
+    // ke article, tidak pernah ke div grid.
+    const anchorHasCard = !!(a.querySelector("img") || a.querySelector("h2, h3, h4"));
+    const card = (anchorHasCard ? a : a.closest("article")) as HTMLElement | null;
+    if (!card) continue;
+    const img = card.querySelector("img[alt]") || card.querySelector("img");
     const title = (
-      text(card?.querySelector("h2, h3, h4")) ||
+      text(card.querySelector(".bm-card__title, .bm-row__title, h2, h3, h4")) ||
       img?.getAttribute("alt")?.trim() || ""
     ).replace(/^Sampul\s+/i, "");
     if (!title || title.length < 2) continue;
-    seen.add(slug);
+    // Pengaman dedupe: judul+poster sama persis = kartu dobel.
+    const posterKey = img?.getAttribute("src") || "";
+    const cardKey = `${title.toLowerCase()}|${posterKey}`;
+    if (posterKey && seenCard.has(cardKey)) continue;
+    seen.add(slug); seenCard.add(cardKey);
     const scopeText = text(card);
     const meta = scopeText.match(/(?:Adult|Mature|Romance|Drama|Comedy|Action|Fantasy)[^·]*·\s*([A-Za-z][A-Za-z ]*?)(?:Ch\.|$)/);
     out.push({
