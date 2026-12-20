@@ -69,21 +69,45 @@ const mwlandScraper = {
   async getCatalog(page: number) {
     // Halaman 18+ Bos: Komik Update + Trending + Manhwa + Manga +
     // Genre dalam satu respons; gabung home + tipe manhwa/manga.
-    const paths = page > 1
-      ? [`/?page=${page}`, `/?tipe=manhwa&page=${page}`, `/?tipe=manga&page=${page}`]
-      : ["/", "/?tipe=manhwa", "/?tipe=manga"];
-    const lists = await Promise.allSettled(paths.map((p) => mwHTML(p)));
-    const seen = new Set<string>();
-    const mangaList: IKomikuCatalogCard[] = [];
-    for (const r of lists) {
-      if (r.status !== "fulfilled") continue;
-      for (const c of parseCards(r.value)) {
-        if (seen.has(c.slug)) continue;
-        seen.add(c.slug); mangaList.push(c);
+    const homeMix = async () => {
+      const lists = await Promise.allSettled(
+        ["/", "/?tipe=manhwa", "/?tipe=manga"].map((p) => mwHTML(p)));
+      const seen = new Set<string>();
+      const out: IKomikuCatalogCard[] = [];
+      for (const r of lists) {
+        if (r.status !== "fulfilled") continue;
+        for (const c of parseCards(r.value)) {
+          if (seen.has(c.slug)) continue;
+          seen.add(c.slug); out.push(c);
+        }
       }
+      return out;
+    };
+    if (page <= 1) {
+      const mangaList = await homeMix();
+      if (!mangaList.length) throw new Error("MwLand katalog kosong (CF/markup?)");
+      return { mangaList, hasNextPage: true, totalPages: null as number | null };
     }
-    if (!mangaList.length) throw new Error("MwLand katalog kosong (CF/markup?)");
-    return { mangaList, hasNextPage: mangaList.length >= 20, totalPages: null as number | null };
+    // MwLand mengabaikan ?page= di home (page 1/2/3/50 identik,
+    // audit 2026-12-21) — katalog /jelajah memakai /page/N
+    // (24/hal, overlap antar halaman 0). API page 2 = jelajah 1,
+    // dst, disaring dari slug halaman 1 supaya Muat Lagi tidak
+    // menempel dobel; semua judul jelajah tetap terjangkau.
+    const upstream = page - 1;
+    const [html, first] = await Promise.all([
+      mwHTML(upstream > 1 ? `/jelajah/page/${upstream}` : "/jelajah"),
+      homeMix(),
+    ]);
+    const firstSlugs = new Set(first.map((c) => c.slug));
+    const mangaList = parseCards(html).filter((c) => !firstSlugs.has(c.slug));
+    if (!mangaList.length && upstream > 2)
+      throw new Error("MwLand katalog kosong (CF/markup?)");
+    const total = Number(html.match(/([\d.]+)\s+cerita/)?.[1]?.replace(/\./g, "")) || 0;
+    return {
+      mangaList,
+      hasNextPage: html.includes(`/jelajah/page/${upstream + 1}`),
+      totalPages: total ? 1 + Math.ceil(total / 24) : null,
+    };
   },
 
   async getGenres() {
