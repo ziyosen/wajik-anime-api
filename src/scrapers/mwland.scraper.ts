@@ -155,13 +155,32 @@ const mwlandScraper = {
     const title = (text(root.querySelector("h1")) || slug.replace(/^\d+-/, "").replace(/-/g, " "))
       .replace(/\s*-\s*Daftar Chapter.*$/i, "");
     const seen = new Set<number>();
-    const chapters = root.querySelectorAll(`a[href^='/baca/${slug}/chapter-']`)
+    let chapters = root.querySelectorAll(`a[href^='/baca/${slug}/chapter-']`)
       .map((a) => {
         const num = Number((a.getAttribute("href") || "").match(/chapter-([\d.]+)$/)?.[1]);
         return { chapter: num, chapterSlug: `${slug}-chapter-${num}`, label: `Chapter ${num}` };
       })
       .filter((c) => c.chapter > 0 && !seen.has(c.chapter) && seen.add(c.chapter))
       .sort((a, b) => a.chapter - b.chapter);
+    // HTML detail hanya menampilkan 20 chapter terbaru + chapter 1
+    // ("20 dari 64 chapter ditampilkan", Bos 2026-12-21: chapter
+    // tengah tidak muncul). Daftar lengkap ada di endpoint client
+    // sumber /api/komik/<slug-tanpa-id>/chapters -> {total,
+    // chapters:[[id,"64",postedAt],...]}. Gagal ambil = tetap
+    // daftar HTML, jangan gagalkan detail.
+    try {
+      const bare = slug.replace(/^\d+-/, "");
+      const raw = await mwHTML(`/api/komik/${bare}/chapters`);
+      const parsed = JSON.parse(raw) as { chapters?: [unknown, string, unknown][] };
+      const full = (parsed.chapters || [])
+        .map((row) => Number(row?.[1]))
+        .filter((num) => Number.isFinite(num) && num > 0)
+        .map((num) => ({ chapter: num, chapterSlug: `${slug}-chapter-${num}`, label: `Chapter ${num}` }));
+      if (full.length > chapters.length) {
+        const dedup = new Map(full.map((c) => [c.chapter, c]));
+        chapters = [...dedup.values()].sort((a, b) => a.chapter - b.chapter);
+      }
+    } catch { /* fallback daftar HTML */ }
     const genres = [...new Set(
       root.querySelectorAll("a[href^='/jelajah/genre/']").map((a) => text(a)).filter(Boolean))];
     const cover = root.querySelector("img[src*='thumbnail']");
