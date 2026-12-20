@@ -20,8 +20,11 @@ import komikuScraper from "./komiku.scraper.js";
 import komikindoScraper from "./komikindo.scraper.js";
 import komikcastScraper from "./komikcast.scraper.js";
 import komikstationScraper from "./komikstation.scraper.js";
-const ALL_SOURCES = ["komiku", "komikindo", "komikcast", "komikstation"];
-const DEAD_IMAGE_HOSTS = ["img.komiku.org", "cdnkomiku.xyz", "cdn.voratoon.com"];
+import westmangaScraper from "./westmanga.scraper.js";
+const ALL_SOURCES = ["komiku", "komikindo", "komikcast", "westmanga", "komikstation"];
+// cdn.voratoon.com TIDAK mati: 403 direct/Railway, tapi 200 lewat
+// proxy /img VM Animeku (terbukti 2026-12-19 Chainsawman ch1).
+const DEAD_IMAGE_HOSTS = ["img.komiku.org", "cdnkomiku.xyz"];
 function orderedSources(preferred) {
     if (!preferred)
         return ALL_SOURCES;
@@ -73,10 +76,40 @@ export function dedupeSlugVariants(slug) {
     return out;
 }
 export function parseChapterSlug(chapterSlug) {
-    const m = chapterSlug.match(/^(.+)-chapter-(\d+(?:[.-]\d+)?)$/);
+    // Slug katalog bisa membawa suffix -end (solo-leveling-chapter-179-end)
+    // dan sampah persen-encoded di prefix (motome-...%e2%99%a1-chapter-0):
+    // keduanya bikin 400 padahal chapternya ada (audit 2026-12-19).
+    const m = chapterSlug.match(/^(.+)-chapter-(\d+(?:[.-]\d+)?)(?:-end)?$/i);
     if (!m)
         return null;
-    return { prefix: m[1], numStr: m[2], chapter: Number(m[2].replace("-", ".")) };
+    const prefix = m[1]
+        .replace(/%[0-9a-f]{2}/gi, "")
+        .replace(/[^a-z0-9-]+/gi, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    return { prefix, numStr: m[2], chapter: Number(m[2].replace("-", ".")) };
+}
+/** Varian prefix slug: dedupe katalog + trim huruf dobel di ujung
+ *  (lookismm->lookism, employeee->employee) + prefix dipendekkan
+ *  bertahap min 3 kata (leveling-...-apex-future-martial-arts ->
+ *  leveling-in-the-future di Komikindo). Varian pendek hanya dicoba
+ *  setelah slug penuh gagal/mati di sumber itu, dan judul halaman
+ *  tetap divalidasi terhadap prefix asli. */
+export function prefixVariants(prefix, shorten = true) {
+    const out = [];
+    const push = (s) => { if (s && !out.includes(s))
+        out.push(s); };
+    for (const v of dedupeSlugVariants(prefix)) {
+        push(v);
+        if (/(.)\1$/.test(v))
+            push(v.slice(0, -1));
+    }
+    if (shorten) {
+        const words = prefix.split("-");
+        for (let n = words.length - 1; n >= Math.max(3, words.length - 4); n--)
+            push(words.slice(0, n).join("-"));
+    }
+    return out;
 }
 /** Varian slug chapter per sumber (padding/desimal/prolog). */
 function chapterVariants(source, prefix, numStr, chapter) {
@@ -121,13 +154,22 @@ function chapterMatches(details, requested) {
     // Prolog: 0 / 0.1 adalah chapter yang sama di sumber-sumber ini.
     return [0, 0.1].includes(fromTitle) && [0, 0.1].includes(requested);
 }
-async function fetchChapterFrom(source, chapterSlug) {
+async function fetchChapterFrom(source, chapterSlug, originalPrefix) {
     const parsed = parseChapterSlug(chapterSlug);
     if (!parsed)
         throw Object.assign(new Error("chapterSlug tidak dikenal"), { status: 400 });
     if (source === "komikcast") {
-        const d = await komikcastScraper.getChapterImages(parsed.prefix, parsed.chapter);
-        return cleanChapter(d);
+        const d = cleanChapter((await komikcastScraper.getChapterImages(parsed.prefix, parsed.chapter)));
+        if (originalPrefix &&
+            parsed.prefix !== originalPrefix &&
+            !titleMatchesSlug(d.title || "", originalPrefix) &&
+            !titleMatchesSlug(d.title || "", parsed.prefix))
+            throw new Error(`komikcast ${chapterSlug} judul tidak cocok (${d.title})`);
+        return d;
+    }
+    if (source === "westmanga") {
+        const d = cleanChapter((await westmangaScraper.getChapterImages(chapterSlug)));
+        return { ...d, chapterSlug, chapter: parsed.chapter };
     }
     const scraper = source === "komiku"
         ? komikuScraper
@@ -140,6 +182,15 @@ async function fetchChapterFrom(source, chapterSlug) {
             const d = cleanChapter((await scraper.getChapterImages(variant)));
             if (!chapterMatches(d, parsed.chapter)) {
                 lastError = new Error(`${source} ${variant} judul chapter tidak cocok (${d.title})`);
+                continue;
+            }
+            // Prefix dipendekkan: judul harus tetap cocok dengan prefix asli
+            // (atau prefix varian) agar tidak nyasar komik lain.
+            if (originalPrefix &&
+                parsed.prefix !== originalPrefix &&
+                !titleMatchesSlug(d.title || "", originalPrefix) &&
+                !titleMatchesSlug(d.title || "", parsed.prefix)) {
+                lastError = new Error(`${source} ${variant} judul tidak cocok (${d.title})`);
                 continue;
             }
             // Kembalikan slug yang diminta pemanggil, bukan varian internal.
@@ -157,11 +208,11 @@ export async function resolveChapterImages(chapterSlug, preferred) {
     let deadFallback = null;
     const errors = [];
     const parsed0 = parseChapterSlug(chapterSlug);
-    const slugVariants = dedupeSlugVariants(parsed0.prefix).map((prefix) => `${prefix}-chapter-${parsed0.numStr}`);
+    const slugVariants = prefixVariants(parsed0.prefix).map((prefix) => `${prefix}-chapter-${parsed0.numStr}`);
     for (const source of orderedSources(preferred)) {
         for (const variantSlug of slugVariants) {
             try {
-                const details = await fetchChapterFrom(source, variantSlug);
+                const details = await fetchChapterFrom(source, variantSlug, parsed0.prefix);
                 const quality = chapterQuality(details);
                 if (quality === "alive")
                     return { details, source };
@@ -199,6 +250,8 @@ async function fetchDetailsFrom(source, slug) {
         details = (await komikuScraper.getMangaDetails(slug));
     else if (source === "komikcast")
         details = (await komikcastScraper.getMangaDetails(slug));
+    else if (source === "westmanga")
+        details = (await westmangaScraper.getMangaDetails(slug));
     else if (source === "komikstation")
         details = (await komikstationScraper.getMangaDetails(slug));
     else {
@@ -227,13 +280,13 @@ export async function resolveMangaDetails(slug, preferred) {
     let primary = null;
     const errors = [];
     for (const source of orderedSources(preferred)) {
-        if (primary && detailComplete(primary.details))
+        if (primary && detailComplete(primary.details) && source === "komikstation")
             break;
         let details;
         try {
             let lastErr = null;
             details = undefined;
-            for (const variant of dedupeSlugVariants(slug)) {
+            for (const variant of prefixVariants(slug.replace(/%[0-9a-f]{2}/gi, ""), false)) {
                 try {
                     details = await fetchDetailsFrom(source, variant);
                     break;
@@ -272,6 +325,16 @@ export async function resolveMangaDetails(slug, preferred) {
             for (const key of ["type", "status", "author"])
                 if (!d[key] && details[key])
                     d[key] = details[key];
+            if (d.chapters?.length && details.chapters?.length) {
+                // Gabung chapter per nomor (union): chapter yang hanya ada
+                // di sumber lain tetap tampil.
+                const byNum = new Map();
+                for (const c of [...details.chapters, ...d.chapters])
+                    if (c && typeof c.chapter === "number")
+                        byNum.set(c.chapter, c);
+                d.chapters = [...byNum.values()].sort((a, b) => a.chapter - b.chapter);
+                d.totalChapters = d.chapters.length;
+            }
             if (!d.chapters?.length && details.chapters?.length) {
                 d.chapters = details.chapters;
                 d.totalChapters = details.chapters.length;

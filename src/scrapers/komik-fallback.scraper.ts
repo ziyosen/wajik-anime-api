@@ -20,10 +20,11 @@ import komikuScraper from "@scrapers/komiku.scraper.js";
 import komikindoScraper from "@scrapers/komikindo.scraper.js";
 import komikcastScraper from "@scrapers/komikcast.scraper.js";
 import komikstationScraper from "@scrapers/komikstation.scraper.js";
+import westmangaScraper from "@scrapers/westmanga.scraper.js";
 
-export type KomikSource = "komiku" | "komikindo" | "komikcast" | "komikstation";
+export type KomikSource = "komiku" | "komikindo" | "komikcast" | "komikstation" | "westmanga";
 
-const ALL_SOURCES: KomikSource[] = ["komiku", "komikindo", "komikcast", "komikstation"];
+const ALL_SOURCES: KomikSource[] = ["komiku", "komikindo", "komikcast", "westmanga", "komikstation"];
 
 // cdn.voratoon.com TIDAK mati: 403 direct/Railway, tapi 200 lewat
 // proxy /img VM Animeku (terbukti 2026-12-19 Chainsawman ch1).
@@ -205,6 +206,12 @@ async function fetchChapterFrom(
       throw new Error(`komikcast ${chapterSlug} judul tidak cocok (${d.title})`);
     return d;
   }
+  if (source === "westmanga") {
+    const d = cleanChapter(
+      (await westmangaScraper.getChapterImages(chapterSlug)) as ChapterDetails,
+    );
+    return { ...d, chapterSlug, chapter: parsed.chapter };
+  }
   const scraper =
     source === "komiku"
       ? komikuScraper
@@ -301,6 +308,8 @@ async function fetchDetailsFrom(
   if (source === "komiku") details = (await komikuScraper.getMangaDetails(slug)) as unknown as MangaDetails;
   else if (source === "komikcast")
     details = (await komikcastScraper.getMangaDetails(slug)) as MangaDetails;
+  else if (source === "westmanga")
+    details = (await westmangaScraper.getMangaDetails(slug)) as MangaDetails;
   else if (source === "komikstation")
     details = (await komikstationScraper.getMangaDetails(slug)) as MangaDetails;
   else {
@@ -334,7 +343,7 @@ export async function resolveMangaDetails(
   let primary: { details: MangaDetails; source: KomikSource } | null = null;
   const errors: string[] = [];
   for (const source of orderedSources(preferred)) {
-    if (primary && detailComplete(primary.details)) break;
+    if (primary && detailComplete(primary.details) && source === "komikstation") break;
     let details: MangaDetails;
     try {
       let lastErr: unknown = null;
@@ -365,6 +374,16 @@ export async function resolveMangaDetails(
       if (!d.poster && details.poster) d.poster = details.poster;
       for (const key of ["type", "status", "author"] as const)
         if (!d[key] && details[key]) d[key] = details[key];
+      if (d.chapters?.length && details.chapters?.length) {
+        // Gabung chapter per nomor (union): chapter yang hanya ada
+        // di sumber lain tetap tampil.
+        const byNum = new Map<number, unknown>();
+        for (const c of [...(details.chapters as any[]), ...(d.chapters as any[])])
+          if (c && typeof c.chapter === "number") byNum.set(c.chapter, c);
+        d.chapters = [...byNum.values()].sort(
+          (a: any, b: any) => a.chapter - b.chapter);
+        d.totalChapters = d.chapters.length;
+      }
       if (!d.chapters?.length && details.chapters?.length) {
         d.chapters = details.chapters;
         d.totalChapters = details.chapters.length;

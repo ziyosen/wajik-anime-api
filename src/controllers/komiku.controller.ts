@@ -7,6 +7,7 @@
 import type { Request, Response, NextFunction } from "express";
 import komikuScraper from "@scrapers/komiku.scraper.js";
 import komikcastScraper from "@scrapers/komikcast.scraper.js";
+import westmangaScraper from "@scrapers/westmanga.scraper.js";
 import {
   resolveChapterImages,
   resolveMangaDetails,
@@ -41,6 +42,30 @@ function paginationOf(
     hasNextPage: r.hasNextPage,
     totalPages: r.totalPages,
   };
+}
+
+
+/* Gabung katalog Komikcast + Westmanga (Bos 2026-12-21: sumber baru
+   digabung, bukan cuma cadangan). Dedupe kunci judul ternormalisasi
+   + slug bersih double-slug; urutan selang-seling biar tidak
+   didominasi satu sumber. Satu sumber gagal = sumber lain tetap jalan. */
+const normKey = (t: string, slug: string) =>
+  (t || slug).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() ||
+  slug.replace(/([a-z0-9-]+)\1$/, "$1");
+function mergeCards(a: any[], b: any[]): any[] {
+  const seen = new Set<string>(); const out: any[] = [];
+  const push = (c: any) => {
+    const k = normKey(c.title, c.slug);
+    if (!k || seen.has(k)) return;
+    seen.add(k); out.push(c);
+  };
+  const n = Math.max(a.length, b.length);
+  for (let i = 0; i < n; i++) { if (a[i]) push(a[i]); if (b[i]) push(b[i]); }
+  return out;
+}
+async function westCards(opts: { page: number; genreId?: string }) {
+  try { return (await westmangaScraper.getCatalog(opts)).mangaList; }
+  catch { return []; }
 }
 
 const komikuController = {
@@ -85,8 +110,15 @@ const komikuController = {
 
   async getHome(req: Request, res: Response, next: NextFunction) {
     try {
-      const data = await komikcastScraper.getHome();
-      res.json(setPayload(res, { data: { ...data, source: "komikcast" } }));
+      const [data, west] = await Promise.all([
+        komikcastScraper.getHome(), westCards({ page: 1 })]);
+      res.json(setPayload(res, { data: {
+        popular: mergeCards(data.popular, west).slice(0, 24),
+        latest: mergeCards(data.latest, west).slice(0, 24),
+        ongoing: mergeCards(data.ongoing, west).slice(0, 24),
+        completed: data.completed,
+        source: west.length ? "komikcast+westmanga" : "komikcast",
+      } }));
     } catch (error) {
       next(error);
     }
@@ -106,10 +138,13 @@ const komikuController = {
           : kind === "latest"
             ? { sort: "latest_update", page }
             : { status: kind, sort: "latest_update", page };
-      const result = await komikcastScraper.getCatalog(opts);
+      const [result, west] = await Promise.all([
+        komikcastScraper.getCatalog(opts),
+        kind === "completed" ? Promise.resolve([]) : westCards({ page })]);
       res.json(
         setPayload(res, {
-          data: { mangaList: result.mangaList, source: "komikcast" },
+          data: { mangaList: mergeCards(result.mangaList, west),
+            source: west.length ? "komikcast+westmanga" : "komikcast" },
           pagination: paginationOf(page, result),
         }),
       );
@@ -133,10 +168,13 @@ const komikuController = {
       if (!/^[a-z0-9][a-z0-9-]*$/.test(genreId))
         throw Object.assign(new Error("genreId tidak valid"), { status: 400 });
       const page = pageParam(req);
-      const result = await komikcastScraper.getCatalog({ genreId, page });
+      const [result, west] = await Promise.all([
+        komikcastScraper.getCatalog({ genreId, page }),
+        westCards({ page, genreId })]);
       res.json(
         setPayload(res, {
-          data: { mangaList: result.mangaList, source: "komikcast" },
+          data: { mangaList: mergeCards(result.mangaList, west),
+            source: west.length ? "komikcast+westmanga" : "komikcast" },
           pagination: paginationOf(page, result),
         }),
       );
@@ -174,14 +212,14 @@ const komikuController = {
     try {
       const q = String(req.query.q ?? "").trim();
       if (!q) throw new Error("Query ?q= wajib diisi");
-      try {
-        const mangaList = await komikuScraper.search(q);
-        res.json(setPayload(res, { data: { mangaList, source: "komiku" } }));
-      } catch {
-        // Komiku kena CF dari IP ini: fallback Komikcast (Indo).
-        const mangaList = await komikcastScraper.search(q);
-        res.json(setPayload(res, { data: { mangaList, source: "komikcast" } }));
-      }
+      const [main, west] = await Promise.all([
+        komikuScraper.search(q).catch(() => komikcastScraper.search(q)),
+        westmangaScraper.search(q).catch(() => []),
+      ]);
+      res.json(setPayload(res, { data: {
+        mangaList: mergeCards(main as any[], west as any[]).slice(0, 40),
+        source: west.length ? "komikcast+westmanga" : "komikcast",
+      } }));
     } catch (error) {
       next(error);
     }
