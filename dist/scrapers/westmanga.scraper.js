@@ -7,6 +7,16 @@
 import { parse } from "node-html-parser";
 import getHTML from "../helpers/getHTML.js";
 const baseUrl = "https://v1.westmanga.top";
+/* Railway kena Cloudflare Westmanga; relay Camoucat di VM Animeku
+   tembus. Coba langsung dulu, gagal -> relay (allowlist path). */
+async function westHTML(path) {
+    try {
+        return await getHTML(baseUrl, path);
+    }
+    catch {
+        return getHTML("https://animeku.xinquins.de5.net", `/west-relay?path=${encodeURIComponent(path)}`);
+    }
+}
 const text = (el) => (el?.text || "").replace(/\s+/g, " ").trim();
 const abs = (u) => (u.startsWith("http") ? u : baseUrl + (u.startsWith("/") ? u : "/" + u));
 // Genre id Westmanga yang terverifikasi dari tautan detail/katalog.
@@ -63,7 +73,7 @@ const westmangaScraper = {
             q.set("q", opts.query);
         if (opts.genreId && WEST_GENRE_IDS[opts.genreId])
             q.append("genre[]", String(WEST_GENRE_IDS[opts.genreId]));
-        const html = await getHTML(baseUrl, `/contents${q.toString() ? "?" + q : ""}`);
+        const html = await westHTML(`/contents${q.toString() ? "?" + q : ""}`);
         const mangaList = parseCards(html);
         if (!mangaList.length && opts.page === 1 && !opts.query)
             throw new Error("Westmanga katalog kosong (markup berubah/CF?)");
@@ -77,7 +87,7 @@ const westmangaScraper = {
         }));
     },
     async getMangaDetails(slug) {
-        const html = await getHTML(baseUrl, `/comic/${slug}`);
+        const html = await westHTML(`/comic/${slug}`);
         const root = parse(html);
         const title = text(root.querySelector("h1")) || slug.replace(/-/g, " ");
         const seen = new Set();
@@ -126,7 +136,7 @@ const westmangaScraper = {
         for (const n of numVariants) {
             for (const suffix of ["", "-bahasa-indonesia"]) {
                 try {
-                    const html = await getHTML(baseUrl, `/view/${slug}-chapter-${n}${suffix}`);
+                    const html = await westHTML(`/view/${slug}-chapter-${n}${suffix}`);
                     const root = parse(html);
                     const seen = new Set();
                     const images = root.querySelectorAll("img")
