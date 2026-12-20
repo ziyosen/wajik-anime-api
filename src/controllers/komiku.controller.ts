@@ -8,7 +8,7 @@ import type { Request, Response, NextFunction } from "express";
 import komikuScraper from "@scrapers/komiku.scraper.js";
 import komikcastScraper from "@scrapers/komikcast.scraper.js";
 import westmangaScraper from "@scrapers/westmanga.scraper.js";
-import manhwadesuScraper from "@scrapers/manhwadesu.scraper.js";
+import manhwadesuScraper from "@scrapers/mwland.scraper.js";
 import {
   resolveChapterImages,
   resolveMangaDetails,
@@ -266,7 +266,7 @@ const komikuController = {
       const page = pageParam(req);
       const result = await manhwadesuScraper.getCatalog(page);
       res.json(setPayload(res, {
-        data: { mangaList: result.mangaList, source: "manhwadesu", adult: true },
+        data: { mangaList: result.mangaList, source: "mwland", adult: true },
         pagination: paginationOf(page, result),
       }));
     } catch (error) { next(error); }
@@ -276,7 +276,7 @@ const komikuController = {
       const q = String(req.query.q ?? "").trim();
       if (!q) throw new Error("Query ?q= wajib diisi");
       const mangaList = await manhwadesuScraper.search(q);
-      res.json(setPayload(res, { data: { mangaList, source: "manhwadesu", adult: true } }));
+      res.json(setPayload(res, { data: { mangaList, source: "mwland", adult: true } }));
     } catch (error) { next(error); }
   },
   async getDewasaDetails(req: Request, res: Response, next: NextFunction) {
@@ -285,7 +285,7 @@ const komikuController = {
       if (!/^[a-z0-9][a-z0-9-]*$/i.test(mangaId))
         throw Object.assign(new Error("mangaId tidak valid"), { status: 400 });
       const details = await manhwadesuScraper.getMangaDetails(mangaId);
-      res.json(setPayload(res, { data: { details, source: "manhwadesu", adult: true } }));
+      res.json(setPayload(res, { data: { details, source: "mwland", adult: true } }));
     } catch (error) { next(error); }
   },
   async getDewasaChapter(req: Request, res: Response, next: NextFunction) {
@@ -294,7 +294,7 @@ const komikuController = {
       if (!/^[a-z0-9][a-z0-9.-]*$/i.test(chapterSlug) || chapterSlug.includes(".."))
         throw Object.assign(new Error("chapterSlug tidak valid"), { status: 400 });
       const details = await manhwadesuScraper.getChapterImages(chapterSlug);
-      res.json(setPayload(res, { data: { details, source: "manhwadesu", adult: true } }));
+      res.json(setPayload(res, { data: { details, source: "mwland", adult: true } }));
     } catch (error) { next(error); }
   },
 };

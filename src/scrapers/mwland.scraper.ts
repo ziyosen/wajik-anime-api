@@ -1,0 +1,129 @@
+// MwLand (beta.mwland.my) — KHUSUS 18+ pengganti Manhwadesu
+// (Bos 2026-12-21: Manhwadesu + Komikpoi gambar chapter diblokir/
+// mati dari server; MwLand katalog/detail/chapter terbukti 200 dari
+// VM, gambar imgx-land.gmbr.pro 200 dari VM lewat proxy /img UI).
+// Seluruh situs dewasa: hasil TIDAK BOLEH masuk katalog umum.
+// Hanya endpoint /komiku/dewasa/*.
+// Pola: katalog /, /?tipe=manhwa|manga, detail /komik/<id-slug>,
+// chapter /baca/<id-slug>/chapter-<n>, search /cari?q=.
+import { parse, type HTMLElement } from "node-html-parser";
+import getHTML from "@helpers/getHTML.js";
+import type { IKomikuCatalogCard } from "@interfaces/komiku.interface.js";
+
+const baseUrl = "https://beta.mwland.my";
+async function mwHTML(path: string): Promise<string> {
+  try { return await getHTML(baseUrl, path); }
+  catch {
+    // Relay VM aktif (plain fetch di server.mjs UI): egress VM
+    // terbukti tembus MwLand saat Railway/Keira diblokir.
+    return getHTML("https://animeku.xinquins.de5.net",
+      `/mw-relay?path=${encodeURIComponent(path)}`);
+  }
+}
+const text = (el?: HTMLElement | null) => (el?.text || "").replace(/\s+/g, " ").trim();
+const abs = (u: string) => (u.startsWith("http") ? u : baseUrl + (u.startsWith("/") ? u : "/" + u));
+
+function parseCards(html: string): IKomikuCatalogCard[] {
+  const root = parse(html) as unknown as HTMLElement;
+  const seen = new Set<string>();
+  const out: IKomikuCatalogCard[] = [];
+  for (const a of root.querySelectorAll("a[href^='/komik/']")) {
+    const slug = (a.getAttribute("href") || "").match(/^\/komik\/(\d+-[a-z0-9-]+)$/)?.[1];
+    if (!slug || seen.has(slug)) continue;
+    const card = (a.closest("article") || a.closest("div, li")) as HTMLElement | null;
+    const img = card?.querySelector("img[alt]") || a.querySelector("img");
+    const title =
+      text(card?.querySelector("h2, h3, h4")) ||
+      img?.getAttribute("alt")?.trim() || "";
+    if (!title || title.length < 2) continue;
+    seen.add(slug);
+    const scopeText = text(card);
+    const meta = scopeText.match(/(?:Adult|Mature|Romance|Drama|Comedy|Action|Fantasy)[^·]*·\s*([A-Za-z][A-Za-z ]*?)(?:Ch\.|$)/);
+    out.push({
+      title, slug,
+      poster: img ? abs(img.getAttribute("src") || "") : null,
+      type: /\bManhwa\b/.test(scopeText) ? "Manhwa" : /\bManga\b/.test(scopeText) ? "Manga" : /\bManhua\b/.test(scopeText) ? "Manhua" : null,
+      status: /Completed|Tamat/i.test(scopeText) ? "Completed" : /Ongoing/i.test(scopeText) ? "Ongoing" : null,
+      latestChapter: Number(scopeText.match(/Ch\.\s*([\d.]+)/)?.[1]) || null,
+      genres: meta ? [meta[1]!.trim()] : [],
+    });
+  }
+  return out;
+}
+
+const mwlandScraper = {
+  async getCatalog(page: number) {
+    // Halaman 18+ Bos: Komik Update + Trending + Manhwa + Manga +
+    // Genre dalam satu respons; gabung home + tipe manhwa/manga.
+    const paths = page > 1
+      ? [`/?page=${page}`, `/?tipe=manhwa&page=${page}`, `/?tipe=manga&page=${page}`]
+      : ["/", "/?tipe=manhwa", "/?tipe=manga"];
+    const lists = await Promise.allSettled(paths.map((p) => mwHTML(p)));
+    const seen = new Set<string>();
+    const mangaList: IKomikuCatalogCard[] = [];
+    for (const r of lists) {
+      if (r.status !== "fulfilled") continue;
+      for (const c of parseCards(r.value)) {
+        if (seen.has(c.slug)) continue;
+        seen.add(c.slug); mangaList.push(c);
+      }
+    }
+    if (!mangaList.length) throw new Error("MwLand katalog kosong (CF/markup?)");
+    return { mangaList, hasNextPage: mangaList.length >= 20, totalPages: null as number | null };
+  },
+
+  async search(keyword: string) {
+    const html = await mwHTML(`/cari?q=${encodeURIComponent(keyword)}`);
+    return parseCards(html).slice(0, 30);
+  },
+
+  async getMangaDetails(slug: string) {
+    const html = await mwHTML(`/komik/${slug}`);
+    const root = parse(html) as unknown as HTMLElement;
+    const title = (text(root.querySelector("h1")) || slug.replace(/^\d+-/, "").replace(/-/g, " "))
+      .replace(/\s*-\s*Daftar Chapter.*$/i, "");
+    const seen = new Set<number>();
+    const chapters = root.querySelectorAll(`a[href^='/baca/${slug}/chapter-']`)
+      .map((a) => {
+        const num = Number((a.getAttribute("href") || "").match(/chapter-([\d.]+)$/)?.[1]);
+        return { chapter: num, chapterSlug: `${slug}-chapter-${num}`, label: `Chapter ${num}` };
+      })
+      .filter((c) => c.chapter > 0 && !seen.has(c.chapter) && seen.add(c.chapter))
+      .sort((a, b) => a.chapter - b.chapter);
+    const genres = [...new Set(
+      root.querySelectorAll("a[href^='/jelajah/genre/']").map((a) => text(a)).filter(Boolean))];
+    const cover = root.querySelector("img[src*='thumbnail']");
+    const synopsis = text(root.querySelector(".pub-synopsis")) || null;
+    const bodyText = text(root);
+    return {
+      title, slug, adult: true,
+      poster: cover ? abs(cover.getAttribute("src") || "") : null,
+      synopsis, genres,
+      type: /\bManhwa\b/.test(bodyText) ? "Manhwa" : /\bManga\b/.test(bodyText) ? "Manga" : null,
+      status: /Completed|Tamat/i.test(bodyText) ? "Completed" : "Ongoing",
+      author: null as string | null,
+      totalChapters: chapters.length, chapters,
+    };
+  },
+
+  async getChapterImages(chapterSlug: string) {
+    const m = chapterSlug.match(/^(\d+-[a-z0-9-]+)-chapter-(\d+(?:\.\d+)?)$/);
+    if (!m) throw Object.assign(new Error("chapterSlug tidak dikenal"), { status: 400 });
+    const slug = m[1]!; const num = Number(m[2]);
+    const html = await mwHTML(`/baca/${slug}/chapter-${m[2]}`);
+    const root = parse(html) as unknown as HTMLElement;
+    const seen = new Set<string>();
+    const images = root.querySelectorAll("img")
+      .map((img) => img.getAttribute("src") || "")
+      .filter((src) =>
+        src.startsWith("http") && /gmbr\.pro|manhwaland/.test(src) &&
+        !/thumbnail|logo|banner|og-default|icon/.test(src) &&
+        !seen.has(src) && seen.add(src))
+      .map((url, i) => ({ page: i + 1, url }));
+    if (!images.length) throw new Error("MwLand chapter gambar kosong");
+    return { chapterSlug, chapter: num,
+      title: (text(root.querySelector("h1")) || `${slug} chapter ${num}`), images };
+  },
+};
+
+export default mwlandScraper;
