@@ -7,14 +7,48 @@
 import { parse } from "node-html-parser";
 import getHTML from "../helpers/getHTML.js";
 const baseUrl = "https://v1.westmanga.top";
-/* Railway kena Cloudflare Westmanga; relay Camoucat di VM Animeku
-   tembus. Coba langsung dulu, gagal -> relay (allowlist path). */
+/* Westmanga SPA: fetch langsung (Railway/Keira) dibalas 200 shell
+   kosong ~14KB tanpa kartu (API /api/contents butuh token anti-bot
+   browser, 403 "perlu dimuat ulang"), BUKAN error — jadi sukses
+   kosong itu wajib dideteksi, kalau tidak relay tidak pernah dicoba
+   dan gabungan diam-diam hanya Komikcast (terbukti 2026-12-21:
+   search mumu 1,2s source komikcast, mumu-tiada-tanding hilang).
+   HTML ter-render relay Camoucat VM Animeku >130KB berisi
+   /comic//view//img/. Relay di domain Animeku = VM aktif rotasi
+   (parity server.mjs kedua VM), cache+singleflight di sini dan di
+   relay supaya spawn browser tidak berulang per request. */
+const rendered = (html) => html.length > 30000 && !html.includes("Just a moment");
+const westCache = new Map();
+const westInflight = new Map();
 async function westHTML(path) {
+    const hit = westCache.get(path);
+    if (hit && Date.now() - hit.at < 600000)
+        return hit.html;
+    const flying = westInflight.get(path);
+    if (flying)
+        return flying;
+    const job = (async () => {
+        try {
+            const direct = await getHTML(baseUrl, path);
+            if (rendered(direct))
+                return direct;
+        }
+        catch { /* lanjut relay */ }
+        const res = await fetch(`https://animeku.xinquins.de5.net/west-relay?path=${encodeURIComponent(path)}`, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36" },
+            signal: AbortSignal.timeout(100000) });
+        const html = await res.text();
+        if (!res.ok || !rendered(html))
+            throw new Error(`Westmanga relay gagal (${res.status}, ${html.length}B)`);
+        return html;
+    })();
+    westInflight.set(path, job);
     try {
-        return await getHTML(baseUrl, path);
+        const html = await job;
+        westCache.set(path, { at: Date.now(), html });
+        return html;
     }
-    catch {
-        return getHTML("https://animeku.xinquins.de5.net", `/west-relay?path=${encodeURIComponent(path)}`);
+    finally {
+        westInflight.delete(path);
     }
 }
 const text = (el) => (el?.text || "").replace(/\s+/g, " ").trim();
@@ -66,6 +100,10 @@ function parseCards(html) {
 }
 const westmangaScraper = {
     async getCatalog(opts) {
+        // Genre tak terpetakan: kosong jujur, jangan katalog umum nyasar
+        // masuk halaman genre (termasuk genre dewasa/ecchi).
+        if (opts.genreId && !WEST_GENRE_IDS[opts.genreId])
+            return { mangaList: [], hasNextPage: false, totalPages: null };
         const q = new URLSearchParams();
         if (opts.page > 1)
             q.set("page", String(opts.page));

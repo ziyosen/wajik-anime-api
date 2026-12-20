@@ -50,15 +50,26 @@ function paginationOf(
    digabung, bukan cuma cadangan). Dedupe kunci judul ternormalisasi
    + slug bersih double-slug; urutan selang-seling biar tidak
    didominasi satu sumber. Satu sumber gagal = sumber lain tetap jalan. */
-const normKey = (t: string, slug: string) =>
-  (t || slug).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() ||
-  slug.replace(/([a-z0-9-]+)\1$/, "$1");
+const cleanSlug = (slug: string) => {
+  const s = String(slug || "");
+  for (let i = 4; i < s.length - 3; i++) {
+    const half = s.slice(0, i);
+    if (s === half + half || s === half + half + s.slice(-1)) return half;
+  }
+  return s;
+};
 function mergeCards(a: any[], b: any[]): any[] {
   const seen = new Set<string>(); const out: any[] = [];
   const push = (c: any) => {
-    const k = normKey(c.title, c.slug);
-    if (!k || seen.has(k)) return;
-    seen.add(k); out.push(c);
+    // Dedupe dua kunci sekaligus: judul ternormalisasi DAN slug
+    // bersih double-slug (magic-emperormagic-emperor = magic-emperor),
+    // supaya judul sama beda ejaan judul tetap satu kartu.
+    const titleKey = "t:" + String(c.title || "").toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ").trim();
+    const slugKey = "s:" + cleanSlug(c.slug);
+    if (seen.has(titleKey) || seen.has(slugKey)) return;
+    seen.add(titleKey); seen.add(slugKey);
+    out.push({ ...c, slug: cleanSlug(c.slug) });
   };
   const n = Math.max(a.length, b.length);
   for (let i = 0; i < n; i++) { if (a[i]) push(a[i]); if (b[i]) push(b[i]); }

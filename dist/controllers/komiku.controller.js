@@ -6,7 +6,7 @@
 import komikuScraper from "../scrapers/komiku.scraper.js";
 import komikcastScraper from "../scrapers/komikcast.scraper.js";
 import westmangaScraper from "../scrapers/westmanga.scraper.js";
-import manhwadesuScraper from "../scrapers/manhwadesu.scraper.js";
+import manhwadesuScraper from "../scrapers/mwland.scraper.js";
 import { resolveChapterImages, resolveMangaDetails, } from "../scrapers/komik-fallback.scraper.js";
 import setPayload from "../helpers/setPayload.js";
 /* Katalog komik dilayani Komikcast: Komiku (komiku.org +
@@ -38,17 +38,30 @@ function paginationOf(page, r) {
    digabung, bukan cuma cadangan). Dedupe kunci judul ternormalisasi
    + slug bersih double-slug; urutan selang-seling biar tidak
    didominasi satu sumber. Satu sumber gagal = sumber lain tetap jalan. */
-const normKey = (t, slug) => (t || slug).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() ||
-    slug.replace(/([a-z0-9-]+)\1$/, "$1");
+const cleanSlug = (slug) => {
+    const s = String(slug || "");
+    for (let i = 4; i < s.length - 3; i++) {
+        const half = s.slice(0, i);
+        if (s === half + half || s === half + half + s.slice(-1))
+            return half;
+    }
+    return s;
+};
 function mergeCards(a, b) {
     const seen = new Set();
     const out = [];
     const push = (c) => {
-        const k = normKey(c.title, c.slug);
-        if (!k || seen.has(k))
+        // Dedupe dua kunci sekaligus: judul ternormalisasi DAN slug
+        // bersih double-slug (magic-emperormagic-emperor = magic-emperor),
+        // supaya judul sama beda ejaan judul tetap satu kartu.
+        const titleKey = "t:" + String(c.title || "").toLowerCase()
+            .replace(/[^a-z0-9]+/g, " ").trim();
+        const slugKey = "s:" + cleanSlug(c.slug);
+        if (seen.has(titleKey) || seen.has(slugKey))
             return;
-        seen.add(k);
-        out.push(c);
+        seen.add(titleKey);
+        seen.add(slugKey);
+        out.push({ ...c, slug: cleanSlug(c.slug) });
     };
     const n = Math.max(a.length, b.length);
     for (let i = 0; i < n; i++) {
@@ -254,7 +267,32 @@ const komikuController = {
             const page = pageParam(req);
             const result = await manhwadesuScraper.getCatalog(page);
             res.json(setPayload(res, {
-                data: { mangaList: result.mangaList, source: "manhwadesu", adult: true },
+                data: { mangaList: result.mangaList, source: "mwland", adult: true },
+                pagination: paginationOf(page, result),
+            }));
+        }
+        catch (error) {
+            next(error);
+        }
+    },
+    async getDewasaGenres(req, res, next) {
+        try {
+            const genreList = await manhwadesuScraper.getGenres();
+            res.json(setPayload(res, { data: { genreList, source: "mwland", adult: true } }));
+        }
+        catch (error) {
+            next(error);
+        }
+    },
+    async getDewasaGenreMangas(req, res, next) {
+        try {
+            const genreId = String(req.params.genreId ?? "").trim();
+            if (!/^[a-z0-9][a-z0-9-]*$/.test(genreId))
+                throw Object.assign(new Error("genreId tidak valid"), { status: 400 });
+            const page = pageParam(req);
+            const result = await manhwadesuScraper.getGenreCatalog(genreId, page);
+            res.json(setPayload(res, {
+                data: { mangaList: result.mangaList, source: "mwland", adult: true },
                 pagination: paginationOf(page, result),
             }));
         }
@@ -268,7 +306,7 @@ const komikuController = {
             if (!q)
                 throw new Error("Query ?q= wajib diisi");
             const mangaList = await manhwadesuScraper.search(q);
-            res.json(setPayload(res, { data: { mangaList, source: "manhwadesu", adult: true } }));
+            res.json(setPayload(res, { data: { mangaList, source: "mwland", adult: true } }));
         }
         catch (error) {
             next(error);
@@ -280,7 +318,7 @@ const komikuController = {
             if (!/^[a-z0-9][a-z0-9-]*$/i.test(mangaId))
                 throw Object.assign(new Error("mangaId tidak valid"), { status: 400 });
             const details = await manhwadesuScraper.getMangaDetails(mangaId);
-            res.json(setPayload(res, { data: { details, source: "manhwadesu", adult: true } }));
+            res.json(setPayload(res, { data: { details, source: "mwland", adult: true } }));
         }
         catch (error) {
             next(error);
@@ -292,7 +330,7 @@ const komikuController = {
             if (!/^[a-z0-9][a-z0-9.-]*$/i.test(chapterSlug) || chapterSlug.includes(".."))
                 throw Object.assign(new Error("chapterSlug tidak valid"), { status: 400 });
             const details = await manhwadesuScraper.getChapterImages(chapterSlug);
-            res.json(setPayload(res, { data: { details, source: "manhwadesu", adult: true } }));
+            res.json(setPayload(res, { data: { details, source: "mwland", adult: true } }));
         }
         catch (error) {
             next(error);
