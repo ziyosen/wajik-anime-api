@@ -27,6 +27,8 @@ komikuRouter.get(
 
 // Dewasa 18+ terpisah (Manhwadesu) — jangan dicampur rute umum.
 komikuRouter.get("/dewasa", serverCache(10), komikuController.getDewasaList);
+komikuRouter.get("/dewasa/genres", serverCache(30), komikuController.getDewasaGenres);
+komikuRouter.get("/dewasa/genres/:genreId", serverCache(10), komikuController.getDewasaGenreMangas);
 komikuRouter.get("/dewasa/search", serverCache(10), komikuController.getDewasaSearch);
 komikuRouter.get("/dewasa/manga/:mangaId", serverCache(10), komikuController.getDewasaDetails);
 komikuRouter.get("/dewasa/chapter/:chapterSlug", serverCache(10), komikuController.getDewasaChapter);

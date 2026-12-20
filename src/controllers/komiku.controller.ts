@@ -271,6 +271,25 @@ const komikuController = {
       }));
     } catch (error) { next(error); }
   },
+  async getDewasaGenres(req: Request, res: Response, next: NextFunction) {
+    try {
+      const genreList = await manhwadesuScraper.getGenres();
+      res.json(setPayload(res, { data: { genreList, source: "mwland", adult: true } }));
+    } catch (error) { next(error); }
+  },
+  async getDewasaGenreMangas(req: Request, res: Response, next: NextFunction) {
+    try {
+      const genreId = String(req.params.genreId ?? "").trim();
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(genreId))
+        throw Object.assign(new Error("genreId tidak valid"), { status: 400 });
+      const page = pageParam(req);
+      const result = await manhwadesuScraper.getGenreCatalog(genreId, page);
+      res.json(setPayload(res, {
+        data: { mangaList: result.mangaList, source: "mwland", adult: true },
+        pagination: paginationOf(page, result),
+      }));
+    } catch (error) { next(error); }
+  },
   async getDewasaSearch(req: Request, res: Response, next: NextFunction) {
     try {
       const q = String(req.query.q ?? "").trim();

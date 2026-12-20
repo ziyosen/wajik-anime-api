@@ -32,9 +32,10 @@ function parseCards(html: string): IKomikuCatalogCard[] {
     if (!slug || seen.has(slug)) continue;
     const card = (a.closest("article") || a.closest("div, li")) as HTMLElement | null;
     const img = card?.querySelector("img[alt]") || a.querySelector("img");
-    const title =
+    const title = (
       text(card?.querySelector("h2, h3, h4")) ||
-      img?.getAttribute("alt")?.trim() || "";
+      img?.getAttribute("alt")?.trim() || ""
+    ).replace(/^Sampul\s+/i, "");
     if (!title || title.length < 2) continue;
     seen.add(slug);
     const scopeText = text(card);
@@ -70,6 +71,40 @@ const mwlandScraper = {
     }
     if (!mangaList.length) throw new Error("MwLand katalog kosong (CF/markup?)");
     return { mangaList, hasNextPage: mangaList.length >= 20, totalPages: null as number | null };
+  },
+
+  async getGenres() {
+    // Semua genre MwLand dari /jelajah/genre (Bos 2026-12-21:
+    // genre 18+ kurang lengkap — sebelumnya UI hanya menampilkan
+    // genre yang kebetulan ada di kartu katalog). Teks tautan
+    // "Nama 1.234" = nama + jumlah judul.
+    const html = await mwHTML("/jelajah/genre");
+    const root = parse(html) as unknown as HTMLElement;
+    const byId = new Map<string, { genreId: string; title: string; count: number }>();
+    for (const a of root.querySelectorAll("a[href^='/jelajah/genre/']")) {
+      const genreId = (a.getAttribute("href") || "").match(/^\/jelajah\/genre\/([a-z0-9-]+)$/)?.[1];
+      if (!genreId) continue;
+      const m = text(a).match(/^(.*?)\s*([\d.]+)$/);
+      const title = (m ? m[1]! : text(a)).trim();
+      const count = m ? Number(m[2]!.replace(/\./g, "")) || 0 : 0;
+      if (!title) continue;
+      const prev = byId.get(genreId);
+      if (!prev || count > prev.count) byId.set(genreId, { genreId, title, count });
+    }
+    const genreList = [...byId.values()].sort((a, b) => b.count - a.count);
+    if (!genreList.length) throw new Error("MwLand genre kosong (CF/markup?)");
+    return genreList;
+  },
+
+  async getGenreCatalog(genreId: string, page: number) {
+    const path = page > 1
+      ? `/jelajah/genre/${genreId}/page/${page}`
+      : `/jelajah/genre/${genreId}`;
+    const html = await mwHTML(path);
+    const mangaList = parseCards(html);
+    if (!mangaList.length) throw new Error("MwLand genre katalog kosong");
+    const hasNextPage = html.includes(`/jelajah/genre/${genreId}/page/${page + 1}`);
+    return { mangaList, hasNextPage, totalPages: null as number | null };
   },
 
   async search(keyword: string) {
