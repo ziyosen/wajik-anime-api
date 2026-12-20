@@ -58,8 +58,8 @@ const cleanSlug = (slug: string) => {
   }
   return s;
 };
-function mergeCards(a: any[], b: any[]): any[] {
-  const seen = new Set<string>(); const out: any[] = [];
+function mergeCards(a: any[], b: any[], seen = new Set<string>(),
+  out: any[] = []): any[] {
   const push = (c: any) => {
     // Dedupe dua kunci sekaligus: judul ternormalisasi DAN slug
     // bersih double-slug (magic-emperormagic-emperor = magic-emperor),
@@ -79,6 +79,116 @@ async function westCards(opts: { page: number; genreId?: string }) {
   try { return (await westmangaScraper.getCatalog(opts)).mangaList; }
   catch { return []; }
 }
+
+/* Pagination gabungan deterministik (Bos 2026-12-21: jangan ada
+   dobel antar halaman). Cara lama gabung halaman N Komikcast +
+   halaman N Westmanga: urutan katalog dua sumber tidak sejajar,
+   judul sama jatuh di halaman berbeda (audit: genre fantasy
+   overlap 9-12 judul antar halaman). Sekarang daftar gabungan
+   unik dibangun sekali per jalur (dedupe slug+judul lintas semua
+   halaman sumber), di-cache 10 menit, lalu dipotong tetap
+   36/halaman — overlap antar halaman 0 by construction.
+   Halaman sumber diambil seperlunya saja (target halaman diminta
+   +1 kartu untuk hasNext jujur), counter tiap sumber terpisah
+   supaya satu sumber gagal tidak menggeser sumber lain. */
+const MERGED_PAGE_SIZE = 36;
+const MERGED_TTL = 600000;
+type SourcePage = { mangaList: any[]; hasNextPage: boolean };
+type MergedState = {
+  at: number; cards: any[]; seen: Set<string>;
+  aPage: number; bPage: number; aDone: boolean; bDone: boolean;
+  bFails: number; westOk: boolean; building: Promise<void> | null;
+};
+const mergedCache = new Map<string, MergedState>();
+
+async function mergedPage(
+  key: string, page: number,
+  fetchA: (p: number) => Promise<SourcePage>,
+  fetchB: ((p: number) => Promise<SourcePage>) | null,
+) {
+  let st = mergedCache.get(key);
+  if (!st || Date.now() - st.at > MERGED_TTL) {
+    st = { at: Date.now(), cards: [], seen: new Set(), aPage: 1,
+      bPage: 1, aDone: false, bDone: !fetchB, bFails: 0,
+      westOk: false, building: null };
+    mergedCache.set(key, st);
+  }
+  const build = async () => {
+    const target = page * MERGED_PAGE_SIZE + 1;
+    for (let guard = 0; guard < 24 && st!.cards.length < target &&
+      !(st!.aDone && st!.bDone); guard++) {
+      const [ra, rb] = await Promise.all([
+        st!.aDone ? null : fetchA(st!.aPage).catch((e) => {
+          if (st!.aPage === 1 && !st!.cards.length && st!.bDone) throw e;
+          return null;
+        }),
+        st!.bDone || !fetchB ? null :
+          fetchB(st!.bPage).catch(() => null),
+      ]);
+      // Satu mergeCards untuk dua sumber: urutan selang-seling,
+      // dedupe lintas semua halaman yang sudah dibangun.
+      mergeCards(ra?.mangaList ?? [], rb?.mangaList ?? [],
+        st!.seen, st!.cards);
+      if (ra) {
+        st!.aPage++;
+        if (!ra.hasNextPage || !ra.mangaList.length) st!.aDone = true;
+      } else if (!st!.aDone) st!.aDone = true;
+      if (rb) {
+        if (rb.mangaList.length) st!.westOk = true;
+        st!.bPage++; st!.bFails = 0;
+        if (!rb.hasNextPage || !rb.mangaList.length) st!.bDone = true;
+      } else if (!st!.bDone && ++st!.bFails >= 3) st!.bDone = true;
+    }
+  };
+  // Serialisasi pembangunan per jalur: request bersamaan tidak
+  // mengambil halaman sumber yang sama dua kali.
+  st.building = (st.building ?? Promise.resolve()).then(build, build);
+  await st.building;
+  const start = (page - 1) * MERGED_PAGE_SIZE;
+  const mangaList = st.cards.slice(start, start + MERGED_PAGE_SIZE);
+  return {
+    mangaList,
+    source: st.westOk ? "komikcast+westmanga" : "komikcast",
+    pagination: {
+      currentPage: page,
+      prevPage: page > 1 ? page - 1 : null,
+      hasPrevPage: page > 1,
+      nextPage: st.cards.length > start + MERGED_PAGE_SIZE ? page + 1 : null,
+      hasNextPage: st.cards.length > start + MERGED_PAGE_SIZE,
+      totalPages: null,
+    } as IPagination,
+  };
+}
+
+const westPage = (genreId?: string) => async (p: number): Promise<SourcePage> =>
+  westmangaScraper.getCatalog(genreId ? { page: p, genreId } : { page: p });
+
+/* Prewarm jalur populer + genre teratas supaya klik pertama tidak
+   menunggu relay Westmanga 24-50 dtk (audit 2026-12-21). Stagger
+   25 dtk antar jalur, ulang tiap 9 menit (di bawah TTL 10 menit),
+   unref supaya tidak menahan proses. */
+const PREWARM: [string, () => Promise<unknown>][] = [
+  ["popular", () => mergedPage("popular", 1,
+    (p) => komikcastScraper.getCatalog({ sort: "popular", page: p }),
+    westPage())],
+  ["latest", () => mergedPage("latest", 1,
+    (p) => komikcastScraper.getCatalog({ sort: "latest_update", page: p }),
+    westPage())],
+  ["ongoing", () => mergedPage("ongoing", 1,
+    (p) => komikcastScraper.getCatalog(
+      { status: "ongoing", sort: "latest_update", page: p }),
+    westPage())],
+  ...["action", "romance", "fantasy"].map((g): [string, () => Promise<unknown>] =>
+    [`genre:${g}`, () => mergedPage(`genre:${g}`, 1,
+      (p) => komikcastScraper.getCatalog({ genreId: g, page: p }),
+      westPage(g))]),
+];
+function prewarmMerged() {
+  PREWARM.forEach(([, run], i) =>
+    setTimeout(() => { run().catch(() => {}); }, i * 25000).unref?.());
+}
+setTimeout(prewarmMerged, 15000).unref?.();
+setInterval(prewarmMerged, 540000).unref?.();
 
 const komikuController = {
   async getRoot(req: Request, res: Response, next: NextFunction) {
@@ -144,22 +254,19 @@ const komikuController = {
   ) {
     try {
       const page = pageParam(req);
-      const opts =
-        kind === "popular"
-          ? { sort: "popular", page }
-          : kind === "latest"
-            ? { sort: "latest_update", page }
-            : { status: kind, sort: "latest_update", page };
-      const [result, west] = await Promise.all([
-        komikcastScraper.getCatalog(opts),
-        kind === "completed" ? Promise.resolve([]) : westCards({ page })]);
-      res.json(
-        setPayload(res, {
-          data: { mangaList: mergeCards(result.mangaList, west),
-            source: west.length ? "komikcast+westmanga" : "komikcast" },
-          pagination: paginationOf(page, result),
-        }),
-      );
+      const fetchA = (p: number) => komikcastScraper.getCatalog(
+        kind === "popular" ? { sort: "popular", page: p }
+        : kind === "latest" ? { sort: "latest_update", page: p }
+        : { status: kind, sort: "latest_update", page: p });
+      // Completed tetap sumber tunggal (Westmanga tidak punya
+      // filter completed terverifikasi), tapi potongan halamannya
+      // ikut deterministik.
+      const result = await mergedPage(kind, page, fetchA,
+        kind === "completed" ? null : westPage());
+      res.json(setPayload(res, {
+        data: { mangaList: result.mangaList, source: result.source },
+        pagination: result.pagination,
+      }));
     } catch (error) {
       next(error);
     }
@@ -180,16 +287,13 @@ const komikuController = {
       if (!/^[a-z0-9][a-z0-9-]*$/.test(genreId))
         throw Object.assign(new Error("genreId tidak valid"), { status: 400 });
       const page = pageParam(req);
-      const [result, west] = await Promise.all([
-        komikcastScraper.getCatalog({ genreId, page }),
-        westCards({ page, genreId })]);
-      res.json(
-        setPayload(res, {
-          data: { mangaList: mergeCards(result.mangaList, west),
-            source: west.length ? "komikcast+westmanga" : "komikcast" },
-          pagination: paginationOf(page, result),
-        }),
-      );
+      const result = await mergedPage(`genre:${genreId}`, page,
+        (p) => komikcastScraper.getCatalog({ genreId, page: p }),
+        westPage(genreId));
+      res.json(setPayload(res, {
+        data: { mangaList: result.mangaList, source: result.source },
+        pagination: result.pagination,
+      }));
     } catch (error) {
       next(error);
     }
