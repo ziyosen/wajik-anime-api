@@ -201,7 +201,9 @@ const mwlandScraper = {
     const m = chapterSlug.match(/^(\d+-[a-z0-9-]+)-chapter-(\d+(?:\.\d+)?)$/);
     if (!m) throw Object.assign(new Error("chapterSlug tidak dikenal"), { status: 400 });
     const slug = m[1]!; const num = Number(m[2]);
-    const html = await mwHTML(`/baca/${slug}/chapter-${m[2]}`);
+    // Chapter desimal di sumber memakai strip: chapter-11-5,
+    // bukan chapter-11.5 (404 -> API 500, Bos 2026-12-21).
+    const html = await mwHTML(`/baca/${slug}/chapter-${m[2]!.replace(".", "-")}`);
     const root = parse(html) as unknown as HTMLElement;
     const seen = new Set<string>();
     const images = root.querySelectorAll("img")
