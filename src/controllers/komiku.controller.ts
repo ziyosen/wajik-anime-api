@@ -188,6 +188,34 @@ async function mergedPage(
   };
 }
 
+
+/* Poster katalog mati (thumbnail.komiku.org) yang tidak punya dobel
+   hidup di merge: cari judul sama di Komikcast, ambil posternya.
+   Cache per slug 6 jam, maks 6 rescue paralel per respons. */
+const posterRescueCache = new Map<string, { at: number; poster: string | null }>();
+async function rescueDeadPosters(cards: any[]): Promise<void> {
+  const dead = (u: any) => !u || /thumbnail\.komiku\.|img\.komiku\.org|cdnkomiku\.xyz/i.test(String(u));
+  const targets = cards.filter((c) => dead(c.poster)).slice(0, 6);
+  await Promise.all(targets.map(async (c) => {
+    const hit = posterRescueCache.get(c.slug);
+    if (hit && Date.now() - hit.at < 21600000) {
+      if (hit.poster) c.poster = hit.poster;
+      return;
+    }
+    let poster: string | null = null;
+    try {
+      const results = await withTimeout(
+        komikcastScraper.search(String(c.title || "")), 6000, [] as any[]);
+      const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      const found = results.find((r: any) => cleanSlug(r.slug) === cleanSlug(c.slug))
+        || results.find((r: any) => norm(r.title || "") === norm(c.title || ""));
+      if (found && !dead(found.poster)) poster = found.poster;
+    } catch { /* poster placeholder UI */ }
+    posterRescueCache.set(c.slug, { at: Date.now(), poster });
+    if (poster) c.poster = poster;
+  }));
+}
+
 const westPage = (genreId?: string) => async (p: number): Promise<SourcePage> =>
   westmangaScraper.getCatalog(genreId ? { page: p, genreId } : { page: p });
 
@@ -276,6 +304,7 @@ const komikuController = {
     try {
       const [data, west] = await Promise.all([
         komikcastScraper.getHome(), westCards({ page: 1 })]);
+      await rescueDeadPosters([...data.popular, ...data.latest, ...data.ongoing, ...data.completed]);
       if (!west.length) res.setHeader("x-no-cache", "1");
       res.json(setPayload(res, { data: {
         popular: mergeCards(data.popular, west).slice(0, 24),
@@ -306,6 +335,7 @@ const komikuController = {
       // ikut deterministik.
       const result = await mergedPage(kind, page, fetchA,
         kind === "completed" ? null : westPage());
+      await rescueDeadPosters(result.mangaList);
       if (kind !== "completed" && !result.source.includes("westmanga"))
         res.setHeader("x-no-cache", "1");
       res.json(setPayload(res, {
@@ -335,6 +365,7 @@ const komikuController = {
       const result = await mergedPage(`genre:${genreId}`, page,
         (p) => komikcastScraper.getCatalog({ genreId, page: p }),
         westPage(genreId));
+      await rescueDeadPosters(result.mangaList);
       if (!result.source.includes("westmanga"))
         res.setHeader("x-no-cache", "1");
       res.json(setPayload(res, {
@@ -379,9 +410,11 @@ const komikuController = {
         komikuScraper.search(q).catch(() => komikcastScraper.search(q)),
         withTimeout(westmangaScraper.search(q), 6000, [] as any[]),
       ]);
+      const merged = mergeCards(main as any[], west as any[]).slice(0, 40);
+      await rescueDeadPosters(merged);
       if (!west.length) res.setHeader("x-no-cache", "1");
       res.json(setPayload(res, { data: {
-        mangaList: mergeCards(main as any[], west as any[]).slice(0, 40),
+        mangaList: merged,
         source: west.length ? "komikcast+westmanga" : "komikcast",
       } }));
     } catch (error) {
