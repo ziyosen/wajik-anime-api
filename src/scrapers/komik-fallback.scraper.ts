@@ -295,15 +295,22 @@ export async function resolveChapterImages(
     if (dead) return { details: { ...dead, deadImageHost: true }, source, quality: "dead" as const };
     throw new Error(`${source} chapter tidak ditemukan`);
   };
-  const settled = await Promise.allSettled(
-    orderedSources(preferred).map((src) => withDeadline(perSource(src), 12000)));
+  // Hidup pertama langsung dipakai (judul+nomor sudah divalidasi):
+  // menunggu semua sumber = 12dtk karena satu sumber hang.
+  const jobs = orderedSources(preferred).map((src) =>
+    withDeadline(perSource(src), 10000));
   let deadFallback: { details: ChapterDetails; source: KomikSource } | null = null;
-  for (const r of settled) {
-    if (r.status !== "fulfilled") continue;
-    if (r.value.quality === "alive")
-      return { details: r.value.details, source: r.value.source };
-    if (!deadFallback) deadFallback = { details: r.value.details, source: r.value.source };
-  }
+  const alive = await new Promise<{ details: ChapterDetails; source: KomikSource } | null>((resolve) => {
+    let pending = jobs.length;
+    for (const job of jobs) job.then((v) => {
+      if (v.quality === "alive") resolve({ details: v.details, source: v.source });
+      else {
+        if (!deadFallback) deadFallback = { details: v.details, source: v.source };
+        if (--pending === 0) resolve(null);
+      }
+    }).catch(() => { if (--pending === 0) resolve(null); });
+  });
+  if (alive) return alive;
   if (deadFallback) return deadFallback;
   throw Object.assign(
     new Error("Gambar chapter tidak tersedia dari sumber mana pun"),
@@ -382,7 +389,7 @@ export async function resolveMangaDetails(
   // Komikstation hanya bila belum ada chapter sama sekali.
   const mainSources = orderedSources(preferred).filter((x) => x !== "komikstation");
   const settled = await Promise.allSettled(mainSources.map((src) =>
-    withDeadline(fetchOne(src), src === "westmanga" ? 6000 : 9000)
+    withDeadline(fetchOne(src), src === "westmanga" ? 2500 : 7000)
       .then((details) => ({ details, source: src }))));
   const results: { details: MangaDetails; source: KomikSource }[] = [];
   for (const r of settled) if (r.status === "fulfilled") results.push(r.value);
