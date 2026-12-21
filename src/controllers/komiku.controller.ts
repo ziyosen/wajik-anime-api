@@ -190,12 +190,12 @@ const PREWARM: (() => Promise<unknown>)[] = [
   () => westmangaScraper.getCatalog({ page: 1 }).catch(() => null),
   () => selfWarm("/komiku/home"),
   () => selfWarm("/komiku/genres"),
-  ...(["popular", "latest", "ongoing"] as const).map((kind) =>
-    () => mergedPage(kind, 1,
+  ...(["popular", "latest", "ongoing"] as const).flatMap((kind) => [1, 2].map((pg) =>
+    () => mergedPage(kind, pg,
       (p) => komikcastScraper.getCatalog(
         kind === "popular" ? { sort: "popular", page: p }
         : { sort: "latest_update", page: p }),
-      westPage())),
+      westPage()))),
   ...PREWARM_GENRES.map((g) => async () => {
     await westmangaScraper.getCatalog({ page: 1, genreId: g }).catch(() => null);
     return mergedPage(`genre:${g}`, 1,
@@ -257,6 +257,7 @@ const komikuController = {
     try {
       const [data, west] = await Promise.all([
         komikcastScraper.getHome(), westCards({ page: 1 })]);
+      if (!west.length) res.setHeader("x-no-cache", "1");
       res.json(setPayload(res, { data: {
         popular: mergeCards(data.popular, west).slice(0, 24),
         latest: mergeCards(data.latest, west).slice(0, 24),
@@ -286,6 +287,8 @@ const komikuController = {
       // ikut deterministik.
       const result = await mergedPage(kind, page, fetchA,
         kind === "completed" ? null : westPage());
+      if (kind !== "completed" && !result.source.includes("westmanga"))
+        res.setHeader("x-no-cache", "1");
       res.json(setPayload(res, {
         data: { mangaList: result.mangaList, source: result.source },
         pagination: result.pagination,
@@ -313,6 +316,8 @@ const komikuController = {
       const result = await mergedPage(`genre:${genreId}`, page,
         (p) => komikcastScraper.getCatalog({ genreId, page: p }),
         westPage(genreId));
+      if (!result.source.includes("westmanga"))
+        res.setHeader("x-no-cache", "1");
       res.json(setPayload(res, {
         data: { mangaList: result.mangaList, source: result.source },
         pagination: result.pagination,
@@ -355,6 +360,7 @@ const komikuController = {
         komikuScraper.search(q).catch(() => komikcastScraper.search(q)),
         withTimeout(westmangaScraper.search(q), 6000, [] as any[]),
       ]);
+      if (!west.length) res.setHeader("x-no-cache", "1");
       res.json(setPayload(res, { data: {
         mangaList: mergeCards(main as any[], west as any[]).slice(0, 40),
         source: west.length ? "komikcast+westmanga" : "komikcast",

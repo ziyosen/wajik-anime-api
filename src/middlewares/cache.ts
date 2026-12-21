@@ -60,7 +60,10 @@ export function serverCache(ttl?: number) {
       const emptyEpisode =
         Array.isArray(data?.serverList) && Array.isArray(data?.embedList) &&
         data.serverList.length === 0 && data.embedList.length === 0;
-      if (emptyEpisode) {
+      if (emptyEpisode || res.getHeader("x-no-cache") === "1") {
+        // x-no-cache: hasil belum lengkap (mis. Westmanga timeout di
+        // jalur user) jangan dikunci di cache; request berikut coba
+        // lagi sesudah relay latar mengisi cache Westmanga.
         res.setHeader("Cache-Control", "no-store");
       } else if (res.statusCode < 399) {
         lruCache.set(key, { body, at: Date.now() }, { ttl: newTTL * 6 });
