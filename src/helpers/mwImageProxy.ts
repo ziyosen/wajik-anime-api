@@ -15,11 +15,11 @@ import { gotScraping } from "got-scraping";
 // truncate untuk host-host ini (audit 2026-12-21: /img publik >70dtk
 // untuk poster kc.dondon, muse lokal 0,17dtk), jadi UI memakai proxy
 // Railway ini sebagai jalur utama gambar komik.
-const HOST_RE = /(^|\.)(gmbr\.pro|manhwaland\.land|dondon\.my\.id|westmanga\.top|komiku\.(org|to)|voratoon\.com|mangaku\.top|anichin\.(moe|space)|anichin\.com\.co|desu\.xxx)$|\.(lol|asia)$/i;
+const HOST_RE = /(^|\.)(gmbr\.pro|manhwaland\.land|dondon\.my\.id|westmanga\.top|komiku\.(org|to)|voratoon\.com|mangaku\.top|anichin\.(moe|space)|anichin\.com\.co|desu\.xxx|komikindo\.sh|komikstation\.org)$|\.(lol|asia)$/i;
 const refererFor = (host: string): string | undefined => {
   const h = host.toLowerCase();
   if (/(^|\.)(gmbr\.pro|manhwaland\.land)$/.test(h)) return "https://beta.mwland.my/";
-  if (/\.(lol|asia)$/.test(h)) return "https://komikindo.sh/";
+  if (/\.(lol|asia)$/.test(h) || h.endsWith("komikindo.sh")) return "https://komikindo.sh/";
   if (/(^|\.)anichin\./.test(h)) return "https://anichin.moe/";
   if (/(^|\.)westmanga\.top$/.test(h)) return "https://v1.westmanga.top/";
   return undefined;
