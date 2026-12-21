@@ -122,7 +122,7 @@ async function mergedPage(
   }
   const build = async () => {
     const target = page * MERGED_PAGE_SIZE + 1;
-    const deadline = Date.now() + 10000;
+    const deadline = Date.now() + 8000;
     for (let guard = 0; guard < 24 && st!.cards.length < target &&
       Date.now() < deadline &&
       !(st!.aDone && st!.bDone); guard++) {
@@ -132,7 +132,7 @@ async function mergedPage(
           return null;
         }),
         st!.bDone || !fetchB ? null :
-          withTimeout(fetchB(st!.bPage), 8000, null),
+          withTimeout(fetchB(st!.bPage), 5000, null),
       ]);
       // Satu mergeCards untuk dua sumber: urutan selang-seling,
       // dedupe lintas semua halaman yang sudah dibangun.
@@ -210,7 +210,7 @@ async function prewarmMerged() {
   try { for (const run of PREWARM) await run().catch(() => {}); }
   finally { prewarming = false; }
 }
-setTimeout(prewarmMerged, 15000).unref?.();
+setTimeout(prewarmMerged, 3000).unref?.();
 setInterval(prewarmMerged, 540000).unref?.();
 
 const komikuController = {
