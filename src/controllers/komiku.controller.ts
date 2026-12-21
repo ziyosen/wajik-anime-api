@@ -204,12 +204,12 @@ async function rescueDeadPosters(cards: any[]): Promise<void> {
     }
     let poster: string | null = null;
     try {
-      const results = await withTimeout(
-        komikcastScraper.search(String(c.title || "")), 6000, [] as any[]);
-      const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const found = results.find((r: any) => cleanSlug(r.slug) === cleanSlug(c.slug))
-        || results.find((r: any) => norm(r.title || "") === norm(c.title || ""));
-      if (found && !dead(found.poster)) poster = found.poster;
+      // Search Komikcast posternya ikut thumbnail.komiku mati;
+      // detail lintas sumber posternya hidup (kc.dondon/komikindo).
+      const { details } = await withTimeout(
+        resolveMangaDetails(cleanSlug(c.slug), "komiku"), 9000,
+        { details: null } as any);
+      if (details && !dead(details.poster)) poster = details.poster;
     } catch { /* poster placeholder UI */ }
     posterRescueCache.set(c.slug, { at: Date.now(), poster });
     if (poster) c.poster = poster;
