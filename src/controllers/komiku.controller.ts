@@ -75,9 +75,16 @@ function mergeCards(a: any[], b: any[], seen = new Set<string>(),
   for (let i = 0; i < n; i++) { if (a[i]) push(a[i]); if (b[i]) push(b[i]); }
   return out;
 }
+/* Relay Westmanga dingin 12-42 dtk/halaman (ukur 2026-12-21):
+   jalur user jangan menunggu relay. Race batas waktu — relay tetap
+   jalan di latar mengisi cache Westmanga, request/prewarm berikut
+   dapat gabungannya. Cache SWR + prewarm yang menjaga kelengkapan. */
+const withTimeout = <T,>(job: Promise<T>, ms: number, fallback: T): Promise<T> =>
+  Promise.race([job.catch(() => fallback),
+    new Promise<T>((r) => setTimeout(() => r(fallback), ms).unref?.())]);
 async function westCards(opts: { page: number; genreId?: string }) {
-  try { return (await westmangaScraper.getCatalog(opts)).mangaList; }
-  catch { return []; }
+  return withTimeout(
+    westmangaScraper.getCatalog(opts).then((r) => r.mangaList), 6000, []);
 }
 
 /* Pagination gabungan deterministik (Bos 2026-12-21: jangan ada
@@ -92,7 +99,7 @@ async function westCards(opts: { page: number; genreId?: string }) {
    +1 kartu untuk hasNext jujur), counter tiap sumber terpisah
    supaya satu sumber gagal tidak menggeser sumber lain. */
 const MERGED_PAGE_SIZE = 36;
-const MERGED_TTL = 600000;
+const MERGED_TTL = 1800000;
 type SourcePage = { mangaList: any[]; hasNextPage: boolean };
 type MergedState = {
   at: number; cards: any[]; seen: Set<string>;
@@ -115,7 +122,9 @@ async function mergedPage(
   }
   const build = async () => {
     const target = page * MERGED_PAGE_SIZE + 1;
+    const deadline = Date.now() + 10000;
     for (let guard = 0; guard < 24 && st!.cards.length < target &&
+      Date.now() < deadline &&
       !(st!.aDone && st!.bDone); guard++) {
       const [ra, rb] = await Promise.all([
         st!.aDone ? null : fetchA(st!.aPage).catch((e) => {
@@ -123,7 +132,7 @@ async function mergedPage(
           return null;
         }),
         st!.bDone || !fetchB ? null :
-          fetchB(st!.bPage).catch(() => null),
+          withTimeout(fetchB(st!.bPage), 8000, null),
       ]);
       // Satu mergeCards untuk dua sumber: urutan selang-seling,
       // dedupe lintas semua halaman yang sudah dibangun.
@@ -163,29 +172,43 @@ async function mergedPage(
 const westPage = (genreId?: string) => async (p: number): Promise<SourcePage> =>
   westmangaScraper.getCatalog(genreId ? { page: p, genreId } : { page: p });
 
-/* Prewarm jalur populer + genre teratas supaya klik pertama tidak
-   menunggu relay Westmanga 24-50 dtk (audit 2026-12-21). Stagger
-   25 dtk antar jalur, ulang tiap 9 menit (di bawah TTL 10 menit),
-   unref supaya tidak menahan proses. */
-const PREWARM: [string, () => Promise<unknown>][] = [
-  ["popular", () => mergedPage("popular", 1,
-    (p) => komikcastScraper.getCatalog({ sort: "popular", page: p }),
-    westPage())],
-  ["latest", () => mergedPage("latest", 1,
-    (p) => komikcastScraper.getCatalog({ sort: "latest_update", page: p }),
-    westPage())],
-  ["ongoing", () => mergedPage("ongoing", 1,
-    (p) => komikcastScraper.getCatalog(
-      { status: "ongoing", sort: "latest_update", page: p }),
-    westPage())],
-  ...["action", "romance", "fantasy"].map((g): [string, () => Promise<unknown>] =>
-    [`genre:${g}`, () => mergedPage(`genre:${g}`, 1,
+/* Prewarm jalur populer + genre chip UI + home supaya klik pertama
+   tidak menunggu relay Westmanga 12-42 dtk (ukur 2026-12-21: genre
+   fantasy dingin 80 dtk, search 42 dtk). Berurutan (relay Camoucat
+   spawn browser per halaman, jangan paralel), ulang tiap 9 menit
+   di bawah TTL gabungan 30 menit, unref supaya tidak menahan proses.
+   Home/genres dipanaskan lewat request internal berheader refresh
+   supaya entri serverCache SWR-nya ikut terisi. */
+const PREWARM_GENRES = ["action", "fantasy", "martial-arts", "romance",
+  "comedy", "adventure", "drama", "isekai", "supernatural", "horror",
+  "mystery", "school", "sci-fi", "historical", "magic", "monster"];
+const selfWarm = (path: string) => fetch(
+  `http://127.0.0.1:${process.env.PORT || 3000}${path}`,
+  { headers: { "x-swr-refresh": "1" }, signal: AbortSignal.timeout(120000) })
+  .then(() => {}).catch(() => {});
+const PREWARM: (() => Promise<unknown>)[] = [
+  () => westmangaScraper.getCatalog({ page: 1 }).catch(() => null),
+  () => selfWarm("/komiku/home"),
+  () => selfWarm("/komiku/genres"),
+  ...(["popular", "latest", "ongoing"] as const).map((kind) =>
+    () => mergedPage(kind, 1,
+      (p) => komikcastScraper.getCatalog(
+        kind === "popular" ? { sort: "popular", page: p }
+        : { sort: "latest_update", page: p }),
+      westPage())),
+  ...PREWARM_GENRES.map((g) => async () => {
+    await westmangaScraper.getCatalog({ page: 1, genreId: g }).catch(() => null);
+    return mergedPage(`genre:${g}`, 1,
       (p) => komikcastScraper.getCatalog({ genreId: g, page: p }),
-      westPage(g))]),
+      westPage(g));
+  }),
 ];
-function prewarmMerged() {
-  PREWARM.forEach(([, run], i) =>
-    setTimeout(() => { run().catch(() => {}); }, i * 25000).unref?.());
+let prewarming = false;
+async function prewarmMerged() {
+  if (prewarming) return;
+  prewarming = true;
+  try { for (const run of PREWARM) await run().catch(() => {}); }
+  finally { prewarming = false; }
 }
 setTimeout(prewarmMerged, 15000).unref?.();
 setInterval(prewarmMerged, 540000).unref?.();
@@ -330,7 +353,7 @@ const komikuController = {
       if (!q) throw new Error("Query ?q= wajib diisi");
       const [main, west] = await Promise.all([
         komikuScraper.search(q).catch(() => komikcastScraper.search(q)),
-        westmangaScraper.search(q).catch(() => []),
+        withTimeout(westmangaScraper.search(q), 6000, [] as any[]),
       ]);
       res.json(setPayload(res, { data: {
         mangaList: mergeCards(main as any[], west as any[]).slice(0, 40),

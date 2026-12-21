@@ -25,23 +25,28 @@ const westCache = new Map<string, { at: number; html: string }>();
 const westInflight = new Map<string, Promise<string>>();
 async function westHTML(path: string): Promise<string> {
   const hit = westCache.get(path);
-  if (hit && Date.now() - hit.at < 600000) return hit.html;
+  if (hit && Date.now() - hit.at < 1800000) return hit.html;
   const flying = westInflight.get(path);
   if (flying) return flying;
   const job = (async () => {
+    /* Relay dulu: fetch langsung dari Railway terbukti cuma shell
+       kosong, dan getHTML bisa retry 3x25 dtk sebelum relay dicoba
+       — itu penyumbang delay dingin puluhan detik (2026-12-21).
+       Langsung hanya cadangan kalau relay gagal. */
     try {
-      const direct = await getHTML(baseUrl, path);
-      if (rendered(direct)) return direct;
-    } catch { /* lanjut relay */ }
-    const res = await fetch(
-      `https://animeku.xinquins.de5.net/west-relay?path=${encodeURIComponent(path)}`,
-      { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36" },
-        signal: AbortSignal.timeout(100000) },
-    );
-    const html = await res.text();
-    if (!res.ok || !rendered(html))
+      const res = await fetch(
+        `https://animeku.xinquins.de5.net/west-relay?path=${encodeURIComponent(path)}`,
+        { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36" },
+          signal: AbortSignal.timeout(100000) },
+      );
+      const html = await res.text();
+      if (res.ok && rendered(html)) return html;
       throw new Error(`Westmanga relay gagal (${res.status}, ${html.length}B)`);
-    return html;
+    } catch (relayErr) {
+      const direct = await getHTML(baseUrl, path).catch(() => "");
+      if (rendered(direct)) return direct;
+      throw relayErr;
+    }
   })();
   westInflight.set(path, job);
   try {
