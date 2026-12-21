@@ -15,6 +15,7 @@ import komikindoRouter from "@routes/komikindo.routes.js";
 import komikcastRouter from "@routes/komikcast.routes.js";
 import setPayload from "@helpers/setPayload.js";
 import { probeSources } from "@helpers/sourceStatus.js";
+import { mwImageProxy } from "@helpers/mwImageProxy.js";
 import cors from "cors";
 
 const { PORT } = appConfig;
@@ -144,6 +145,8 @@ app.get("/", (req, res) => {
     })
   );
 });
+
+app.get("/img", mwImageProxy);
 
 app.get("/health", (req, res) => {
   res.json(setPayload(res, { message: "OK", data: { status: "ok" } }));
