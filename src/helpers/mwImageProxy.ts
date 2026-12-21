@@ -10,7 +10,25 @@ import { spawn } from "node:child_process";
 import type { Request, Response } from "express";
 import { gotScraping } from "got-scraping";
 
-const HOST_RE = /(^|\.)(gmbr\.pro|manhwaland\.land)$/;
+// Allowlist host gambar komik/donghua yang terbukti dipakai katalog,
+// detail, dan reader. Proxy same-origin UI di Altare terbukti hang/
+// truncate untuk host-host ini (audit 2026-12-21: /img publik >70dtk
+// untuk poster kc.dondon, muse lokal 0,17dtk), jadi UI memakai proxy
+// Railway ini sebagai jalur utama gambar komik.
+const HOST_RE = /(^|\.)(gmbr\.pro|manhwaland\.land|dondon\.my\.id|westmanga\.top|komiku\.(org|to)|voratoon\.com|mangaku\.top|anichin\.(moe|space)|anichin\.com\.co|desu\.xxx)$|\.(lol|asia)$/i;
+const refererFor = (host: string): string | undefined => {
+  const h = host.toLowerCase();
+  if (/(^|\.)(gmbr\.pro|manhwaland\.land)$/.test(h)) return "https://beta.mwland.my/";
+  if (/\.(lol|asia)$/.test(h)) return "https://komikindo.sh/";
+  if (/(^|\.)anichin\./.test(h)) return "https://anichin.moe/";
+  if (/(^|\.)westmanga\.top$/.test(h)) return "https://v1.westmanga.top/";
+  return undefined;
+};
+// Cache buffer poster/gambar: katalog yang sama diminta banyak
+// pengunjung; tanpa cache tiap poster fetch ulang ke CDN sumber.
+const imgCache = new Map<string, { at: number; buf: Buffer }>();
+let imgCacheBytes = 0;
+const IMG_CACHE_TTL = 3600000, IMG_CACHE_MAX = 64 * 1024 * 1024;
 const MAX_BYTES = 15 * 1024 * 1024;
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -50,7 +68,7 @@ async function viaGotScraping(target: URL): Promise<Buffer | null> {
         browsers: [{ name: "chrome" }],
         operatingSystems: ["windows"],
       },
-      headers: { Referer: "https://beta.mwland.my/", Accept: "image/*" },
+      headers: { ...(refererFor(target.hostname) ? { Referer: refererFor(target.hostname)! } : {}), Accept: "image/*" },
     });
     const finalHost = new URL(r.url).hostname;
     if (r.statusCode !== 200 || !HOST_RE.test(finalHost)) return null;
@@ -62,10 +80,17 @@ async function viaGotScraping(target: URL): Promise<Buffer | null> {
 async function viaFetch(target: URL): Promise<Buffer | null> {
   try {
     const r = await fetch(target, {
-      headers: { "User-Agent": UA, Accept: "image/*", Referer: "https://beta.mwland.my/" },
+      headers: { "User-Agent": UA, Accept: "image/*", ...(refererFor(target.hostname) ? { Referer: refererFor(target.hostname)! } : {}) },
       redirect: "manual",
       signal: AbortSignal.timeout(20000),
     });
+    if ([301,302,303,307,308].includes(r.status)) {
+      const loc = r.headers.get("location");
+      if (!loc) return null;
+      const next = new URL(loc, target);
+      if (next.protocol !== "https:" || !HOST_RE.test(next.hostname)) return null;
+      return viaFetch(next);
+    }
     if (r.status !== 200) return null;
     const buf = Buffer.from(await r.arrayBuffer());
     return buf.length > 1000 && buf.length <= MAX_BYTES && imageType(buf) ? buf : null;
@@ -74,8 +99,9 @@ async function viaFetch(target: URL): Promise<Buffer | null> {
 
 function viaCurl(target: URL): Promise<Buffer | null> {
   return new Promise((resolveCurl) => {
+    const ref = refererFor(target.hostname);
     const child = spawn("curl", ["-sL", "-f", "--max-time", "25", "--proto", "=https",
-      "--max-redirs", "3", "-A", UA, "-e", "https://beta.mwland.my/", "--", target.toString()],
+      "--max-redirs", "3", "-A", UA, ...(ref ? ["-e", ref] : []), "--", target.toString()],
       { timeout: 30000 });
     const chunks: Buffer[] = []; let total = 0;
     child.stdout.on("data", (d: Buffer) => {
@@ -99,7 +125,22 @@ export async function mwImageProxy(req: Request, res: Response): Promise<void> {
   if (target.protocol !== "https:" || !HOST_RE.test(target.hostname)) {
     res.status(403).type("text/plain").send("host tidak diizinkan"); return;
   }
-  const buf = (await viaGotScraping(target)) || (await viaFetch(target)) || (await viaCurl(target));
+  const cacheKey = target.toString();
+  const hit = imgCache.get(cacheKey);
+  let buf: Buffer | null = hit && Date.now() - hit.at < IMG_CACHE_TTL ? hit.buf : null;
+  if (!buf) {
+    // Fetch polos dulu (cepat untuk kc/westmanga/voratoon), gotScraping
+    // hanya fallback sidik TLS (gmbr.pro), curl terakhir.
+    buf = (await viaFetch(target)) || (await viaGotScraping(target)) || (await viaCurl(target));
+    if (buf) {
+      imgCache.set(cacheKey, { at: Date.now(), buf });
+      imgCacheBytes += buf.length;
+      while (imgCacheBytes > IMG_CACHE_MAX && imgCache.size > 1) {
+        const [k, v] = imgCache.entries().next().value as [string, { buf: Buffer }];
+        imgCache.delete(k); imgCacheBytes -= v.buf.length;
+      }
+    }
+  }
   if (!buf) { res.status(502).type("text/plain").send("Bad Gateway"); return; }
   res.set({
     "Content-Type": imageType(buf) || "application/octet-stream",

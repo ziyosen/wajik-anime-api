@@ -29,6 +29,25 @@ const ALL_SOURCES: KomikSource[] = ["komiku", "komikindo", "komikcast", "westman
 // cdn.voratoon.com TIDAK mati: 403 direct/Railway, tapi 200 lewat
 // proxy /img VM Animeku (terbukti 2026-12-19 Chainsawman ch1).
 const DEAD_IMAGE_HOSTS = ["img.komiku.org", "cdnkomiku.xyz"];
+// Host poster terbukti mati dari egress server + browser (audit
+// 2026-12-21: thumbnail.komiku.org koneksi putus, Batsu Harem /
+// Martial Peak Part 1-2 poster kosong). Poster dari host ini tidak
+// boleh menang atas poster hidup sumber lain.
+const DEAD_POSTER_HOSTS = ["thumbnail.komiku.org", "thumbnail.komiku.to", ...DEAD_IMAGE_HOSTS];
+const isDeadPoster = (url?: string | null) => {
+  if (!url) return true;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return DEAD_POSTER_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch { return true; }
+};
+// Batas tunggu per sumber: resolver lama berurutan 5 sumber x banyak
+// varian slug = detail 11-40dtk, separuh timeout (audit 2026-12-21,
+// 30 judul). Sekarang sumber jalan paralel dengan deadline, yang
+// lambat (relay Westmanga 12-42dtk) tidak menahan jawaban.
+const withDeadline = <T,>(job: Promise<T>, ms: number): Promise<T> =>
+  Promise.race([job, new Promise<T>((_, rej) =>
+    setTimeout(() => rej(new Error("deadline sumber")), ms).unref?.())]);
 
 type ChapterDetails = {
   chapterSlug: string;
@@ -256,29 +275,38 @@ export async function resolveChapterImages(
 ): Promise<{ details: ChapterDetails; source: KomikSource }> {
   if (!parseChapterSlug(chapterSlug))
     throw Object.assign(new Error("chapterSlug tidak dikenal"), { status: 400 });
-  let deadFallback: { details: ChapterDetails; source: KomikSource } | null = null;
-  const errors: string[] = [];
   const parsed0 = parseChapterSlug(chapterSlug)!;
   const slugVariants = prefixVariants(parsed0.prefix).map(
     (prefix) => `${prefix}-chapter-${parsed0.numStr}`,
   );
-  for (const source of orderedSources(preferred)) {
-   for (const variantSlug of slugVariants) {
-    try {
-      const details = await fetchChapterFrom(source, variantSlug, parsed0.prefix);
-      const quality = chapterQuality(details);
-      if (quality === "alive") return { details, source };
-      if (quality === "dead" && !deadFallback)
-        deadFallback = { details: { ...details, deadImageHost: true }, source };
-      errors.push(`${source}: images ${quality}`);
-    } catch (error) {
-      errors.push(source);
+  // Semua sumber paralel, deadline 12dtk/sumber. Varian slug tetap
+  // berurutan di dalam sumbernya, tapi sumber lambat tidak menahan
+  // sumber cepat. Hasil hidup pertama menurut urutan preferensi.
+  const perSource = async (source: KomikSource) => {
+    let dead: ChapterDetails | null = null;
+    for (const variantSlug of slugVariants) {
+      try {
+        const details = await fetchChapterFrom(source, variantSlug, parsed0.prefix);
+        const quality = chapterQuality(details);
+        if (quality === "alive") return { details, source, quality };
+        if (quality === "dead" && !dead) dead = details;
+      } catch { /* varian berikut */ }
     }
-   }
+    if (dead) return { details: { ...dead, deadImageHost: true }, source, quality: "dead" as const };
+    throw new Error(`${source} chapter tidak ditemukan`);
+  };
+  const settled = await Promise.allSettled(
+    orderedSources(preferred).map((src) => withDeadline(perSource(src), 12000)));
+  let deadFallback: { details: ChapterDetails; source: KomikSource } | null = null;
+  for (const r of settled) {
+    if (r.status !== "fulfilled") continue;
+    if (r.value.quality === "alive")
+      return { details: r.value.details, source: r.value.source };
+    if (!deadFallback) deadFallback = { details: r.value.details, source: r.value.source };
   }
   if (deadFallback) return deadFallback;
   throw Object.assign(
-    new Error(`Gambar chapter tidak tersedia dari sumber mana pun (${errors.join("; ")})`),
+    new Error("Gambar chapter tidak tersedia dari sumber mana pun"),
     { status: 404 },
   );
 }
@@ -334,67 +362,63 @@ async function fetchDetailsFrom(
 }
 
 const detailComplete = (d: MangaDetails) =>
-  Boolean(d.chapters?.length && d.genres?.length && d.synopsis);
+  Boolean(d.chapters?.length && d.genres?.length && d.synopsis && !isDeadPoster(d.poster));
 
 export async function resolveMangaDetails(
   slug: string,
   preferred?: KomikSource,
 ): Promise<{ details: MangaDetails; source: KomikSource }> {
-  let primary: { details: MangaDetails; source: KomikSource } | null = null;
-  const errors: string[] = [];
-  for (const source of orderedSources(preferred)) {
-    if (primary && detailComplete(primary.details) && source === "komikstation") break;
-    let details: MangaDetails;
-    try {
-      let lastErr: unknown = null;
-      details = undefined as unknown as MangaDetails;
-      for (const variant of prefixVariants(slug.replace(/%[0-9a-f]{2}/gi, ""), false)) {
-        try { details = await fetchDetailsFrom(source, variant); break; }
-        catch (e) { lastErr = e; }
-      }
-      if (!details) throw lastErr ?? new Error("detail tidak ditemukan");
-    } catch (error) {
-      errors.push(source);
-      continue;
+  const clean = slug.replace(/%[0-9a-f]{2}/gi, "");
+  const fetchOne = async (source: KomikSource) => {
+    let lastErr: unknown = null;
+    for (const variant of prefixVariants(clean, false)) {
+      try { return await fetchDetailsFrom(source, variant); }
+      catch (e) { lastErr = e; }
     }
-    if (!primary) {
-      // Chapters kosong = gagal sebagai sumber utama, tapi simpan
-      // untuk pengisi genre/sinopsis bila sumber lain juga kosong.
-      if (details.chapters?.length) primary = { details, source };
-      else {
-        primary = { details, source };
-        errors.push(`${source}: chapters kosong`);
-        continue;
-      }
-    } else {
-      // Isi field kosong primary dari sumber ini (scoped per judul).
-      const d = primary.details;
-      if (!d.genres?.length && details.genres?.length) d.genres = details.genres;
-      if (!d.synopsis && details.synopsis) d.synopsis = details.synopsis;
-      if (!d.poster && details.poster) d.poster = details.poster;
-      for (const key of ["type", "status", "author"] as const)
-        if (!d[key] && details[key]) d[key] = details[key];
-      if (d.chapters?.length && details.chapters?.length) {
-        // Gabung chapter per nomor (union): chapter yang hanya ada
-        // di sumber lain tetap tampil.
-        const byNum = new Map<number, unknown>();
-        for (const c of [...(details.chapters as any[]), ...(d.chapters as any[])])
-          if (c && typeof c.chapter === "number") byNum.set(c.chapter, c);
-        d.chapters = [...byNum.values()].sort(
-          (a: any, b: any) => a.chapter - b.chapter);
-        d.totalChapters = d.chapters.length;
-      }
-      if (!d.chapters?.length && details.chapters?.length) {
-        d.chapters = details.chapters;
-        d.totalChapters = details.chapters.length;
-        primary.source = source;
-      }
+    throw lastErr ?? new Error("detail tidak ditemukan");
+  };
+  // Sumber utama paralel deadline 9dtk (Westmanga relay 6dtk saja:
+  // detailnya bonus union chapter, bukan penahan jawaban).
+  // Komikstation hanya bila belum ada chapter sama sekali.
+  const mainSources = orderedSources(preferred).filter((x) => x !== "komikstation");
+  const settled = await Promise.allSettled(mainSources.map((src) =>
+    withDeadline(fetchOne(src), src === "westmanga" ? 6000 : 9000)
+      .then((details) => ({ details, source: src }))));
+  const results: { details: MangaDetails; source: KomikSource }[] = [];
+  for (const r of settled) if (r.status === "fulfilled") results.push(r.value);
+  if (!results.some((r) => r.details.chapters?.length)) {
+    try {
+      const details = await withDeadline(fetchOne("komikstation"), 9000);
+      results.push({ details, source: "komikstation" });
+    } catch { /* tetap pakai hasil yang ada */ }
+  }
+  if (!results.length)
+    throw Object.assign(
+      new Error("Detail komik tidak tersedia dari sumber mana pun"),
+      { status: 404 },
+    );
+  // Primary: chapter terbanyak; seri -> urutan preferensi sumber.
+  const order = orderedSources(preferred);
+  results.sort((a, b) =>
+    (b.details.chapters?.length || 0) - (a.details.chapters?.length || 0)
+    || order.indexOf(a.source) - order.indexOf(b.source));
+  const primary = results[0]!;
+  const d = primary.details;
+  for (const { details } of results.slice(1)) {
+    if (!d.genres?.length && details.genres?.length) d.genres = details.genres;
+    if (!d.synopsis && details.synopsis) d.synopsis = details.synopsis;
+    // Poster mati/kosong diganti poster hidup sumber lain.
+    if (isDeadPoster(d.poster) && details.poster && !isDeadPoster(details.poster)) d.poster = details.poster;
+    for (const key of ["type", "status", "author"] as const)
+      if (!d[key] && details[key]) d[key] = details[key];
+    if (details.chapters?.length) {
+      // Union chapter per nomor lintas sumber.
+      const byNum = new Map<number, unknown>();
+      for (const c of [...(details.chapters as any[]), ...((d.chapters || []) as any[])])
+        if (c && typeof c.chapter === "number") byNum.set(c.chapter, c);
+      d.chapters = [...byNum.values()].sort((a: any, b: any) => a.chapter - b.chapter);
+      d.totalChapters = d.chapters.length;
     }
   }
-  if (primary && primary.details.chapters?.length) return primary;
-  if (primary) return primary;
-  throw Object.assign(
-    new Error(`Detail komik tidak tersedia dari sumber mana pun (${errors.join("; ")})`),
-    { status: 404 },
-  );
+  return primary;
 }

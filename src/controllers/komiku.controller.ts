@@ -60,6 +60,9 @@ const cleanSlug = (slug: string) => {
 };
 function mergeCards(a: any[], b: any[], seen = new Set<string>(),
   out: any[] = []): any[] {
+  const deadPoster = (u: any) =>
+    !u || /thumbnail\.komiku\.|img\.komiku\.org|cdnkomiku\.xyz/i.test(String(u));
+  const byKey = new Map<string, any>();
   const push = (c: any) => {
     // Dedupe dua kunci sekaligus: judul ternormalisasi DAN slug
     // bersih double-slug (magic-emperormagic-emperor = magic-emperor),
@@ -67,9 +70,25 @@ function mergeCards(a: any[], b: any[], seen = new Set<string>(),
     const titleKey = "t:" + String(c.title || "").toLowerCase()
       .replace(/[^a-z0-9]+/g, " ").trim();
     const slugKey = "s:" + cleanSlug(c.slug);
-    if (seen.has(titleKey) || seen.has(slugKey)) return;
+    const existing = byKey.get(titleKey) || byKey.get(slugKey)
+      || (seen.has(titleKey) || seen.has(slugKey) ? out.find((x) =>
+        "t:" + String(x.title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === titleKey
+        || "s:" + cleanSlug(x.slug) === slugKey) : undefined);
+    if (existing) {
+      // Kartu dobel dari sumber lain: poster mati/kosong diganti
+      // poster hidup, chapter terbaru diambil yang terbesar
+      // (audit 2026-12-21: poster thumbnail.komiku.org mati menang
+      // dedupe, kartu tampil kosong padahal sumber lain punya poster).
+      if (deadPoster(existing.poster) && !deadPoster(c.poster))
+        existing.poster = c.poster;
+      if (Number(c.latestChapter) > Number(existing.latestChapter || 0))
+        existing.latestChapter = c.latestChapter;
+      return;
+    }
     seen.add(titleKey); seen.add(slugKey);
-    out.push({ ...c, slug: cleanSlug(c.slug) });
+    const card = { ...c, slug: cleanSlug(c.slug) };
+    byKey.set(titleKey, card); byKey.set(slugKey, card);
+    out.push(card);
   };
   const n = Math.max(a.length, b.length);
   for (let i = 0; i < n; i++) { if (a[i]) push(a[i]); if (b[i]) push(b[i]); }
